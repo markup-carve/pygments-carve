@@ -4,8 +4,8 @@
 import re
 from types import FunctionType
 
-from pygments.lexer import bygroups
-from pygments.token import Comment, Generic, Name, Punctuation, String, Text
+from pygments.lexer import bygroups, this, using
+from pygments.token import Comment, Generic, Keyword, Name, Number, Operator, Punctuation, String, Text
 
 from . import scanner as old
 from .scanner import CsvLexer, TsvLexer  # noqa: F401  (0.1 import path)
@@ -215,6 +215,59 @@ rules['termtail'].insert(-1, (r'^[^\n]+', Generic.Subheading))
 rules['caption'][0] = changed(
     rules['caption'][0], r'$(?!\n[ \t]*\^[ \t])')
 rules['caption'].insert(1, (r'\n[ \t]*\^[ \t]', Generic.Subheading.Caption))
+
+
+# A heading or caption label continues on each line directly below it that is
+# indented past its marker (C2-B-047). `\2` is the marker's own indent.
+CONTINUED = r'([^\n]*(?:\n\2[ \t]+[^ \t\n][^\n]*)+)'
+rules['headinglines'] = [(r'\n', Text)] + rules['heading'][1:]
+block.insert(next(n for n, rule in enumerate(block) if rule[1:] == heading[1:]), (
+    r'^((?:\A﻿)?)([ \t]*)(#{1,6}|={1,6})( )(?=[^ \t\n])' + CONTINUED,
+    bygroups(Text, Text, Punctuation, Text, using(this, state='headinglines'))))
+rules['captionlines'] = [(r'\n', Text)] + rules['caption'][2:]
+block.insert(next(n for n, rule in enumerate(block) if rule[1:] == caption[1:]), (
+    r'^(?<!\n\n)((?:\A﻿)?)([ \t]*)(\^)([ \t]+)' + CONTINUED,
+    bygroups(Text, Text, Punctuation.Caption, Text, using(this, state='captionlines'))))
+
+# Extension names never end in `-` or `_`, and a colon directly behind another
+# colon starts no inline extension unless the first one is escaped (C2-I-094,
+# C2-I-129).
+EXTENSION_NAME = r'[a-zA-Z](?:[\w-]*[a-zA-Z0-9])?'
+inline = rules['inlinecontent']
+role = old._BaseCarveLexer.tokens['inlinecontent'][32]
+inline[inline.index(role)] = changed(role, old._Scan(
+    r'(?<!(?<!\\):)(:)(' + EXTENSION_NAME + r')(\[)', '', r'\]', reach='paragraph', whole=False))
+
+# The leaf extension line `::name[label]{attrs}`, a block of one line
+# (C2-B-238). A backslash escape or a code span in the label hides a bracket.
+LEAF_LABEL = old._label(inner=r'`[^`\n]*`|[^\[\]\\\n]|\\.')
+rules['leaflabel'] = [(r'\[|\]', Punctuation)] + rules['rolebody'][2:]
+block.insert(block.index(old._BaseCarveLexer.tokens['block'][9]), (
+    r'^(' + old._MARGIN + r')(::)(' + EXTENSION_NAME + r')(' + LEAF_LABEL + r')((?:'
+    + old._ATTRS + r')*)([ \t]*)$',
+    bygroups(Text, Punctuation, Name.Function, using(this, state='leaflabel'),
+             Name.Attribute, Text)))
+
+# A typed metadata block after line 1 (C2-B-164, C2-B-232): a column-0 opener
+# below a blank line or an attribute line. Without a closer it runs to the end.
+block.insert(block.index(old._BaseCarveLexer.tokens['block'][9]), (
+    r'(?:(?<=\n\n)|(?<=\}\n))^(---)( ?)([A-Za-z0-9]+)([ \t]*)(\n|\Z)'
+    r'((?:[^\n]*\n)*?)'
+    r'(?:(---)([ \t]*)(?=\n|\Z)|([^\n]*)\Z)',
+    bygroups(Punctuation, Text, Keyword.Type, Text, Text,
+             Comment.Special, Punctuation, Text, Comment.Special)))
+
+# Ordered markers take a task box too (C2-B-046).
+task = next(n for n, rule in enumerate(block)
+            if isinstance(rule[0], str) and rule[0].endswith(r'(\[[ xX_>?/!-]\])(?= +[ \t]*[^ \t\n])'
+                                                         r'(?:( +)(\+)(?=[ \t]*$))?'))
+block.insert(task, (
+    r'^(' + old._MARGIN + r')(' + ordered2 + r'(?:' + old._ATTRS + r')?)'
+    r'( +)(\[[ xX_>?/!-]\])(?= +[ \t]*[^ \t\n])',
+    bygroups(Text, Number.Integer, Text, Name.Constant)))
+
+# Every `|=` cell prefix in a row is a header cell mark (C2-B-171).
+table.insert(0, (r'\|=(?=[ \t{<>?~|]|$)', Operator.Table.Header))
 
 
 class CarveLexer(old._BaseCarveLexer):
