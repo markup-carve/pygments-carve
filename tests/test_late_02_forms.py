@@ -58,6 +58,13 @@ def test_typed_metadata_after_line_one():
 
 def test_typed_opener_needs_a_blank_line_above():
     assert (Keyword.Type, 'yaml') not in lex('Text.\n---yaml\nauthor: Ada\n---\n')
+    assert (Keyword.Type, 'yaml') not in lex('= heading}\n---yaml\na: b\n---\n')
+
+
+def test_typed_opener_below_an_attribute_line():
+    tokens = lex('Text.\n\n{#ch1}\n---yaml\na: b\n---\n')
+    assert (Name.Attribute, '{#ch1}\n') in tokens
+    assert (Keyword.Type, 'yaml') in tokens
 
 
 def test_ordered_task_box():

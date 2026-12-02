@@ -250,12 +250,15 @@ block.insert(block.index(old._BaseCarveLexer.tokens['block'][9]), (
 
 # A typed metadata block after line 1 (C2-B-164, C2-B-232): a column-0 opener
 # below a blank line or an attribute line. Without a closer it runs to the end.
-block.insert(block.index(old._BaseCarveLexer.tokens['block'][9]), (
-    r'(?:(?<=\n\n)|(?<=\}\n))^(---)( ?)([A-Za-z0-9]+)([ \t]*)(\n|\Z)'
-    r'((?:[^\n]*\n)*?)'
-    r'(?:(---)([ \t]*)(?=\n|\Z)|([^\n]*)\Z)',
-    bygroups(Punctuation, Text, Keyword.Type, Text, Text,
-             Comment.Special, Punctuation, Text, Comment.Special)))
+TYPED_BODY = (r'(---)( ?)([A-Za-z0-9]+)([ \t]*)(\n|\Z)((?:[^\n]*\n)*?)'
+              r'(?:(---)([ \t]*)(?=\n|\Z)|([^\n]*)\Z)')
+TYPED_TOKENS = (Punctuation, Text, Keyword.Type, Text, Text,
+                Comment.Special, Punctuation, Text, Comment.Special)
+metadata_at = block.index(old._BaseCarveLexer.tokens['block'][9])
+block[metadata_at:metadata_at] = [
+    (r'(?<=\n\n)^' + TYPED_BODY, bygroups(*TYPED_TOKENS)),
+    (r'^((?:' + old._ATTRS + r'[ \t]*\n)+)' + TYPED_BODY, bygroups(Name.Attribute, *TYPED_TOKENS)),
+]
 
 # Ordered markers take a task box too (C2-B-046).
 task = next(n for n, rule in enumerate(block)
