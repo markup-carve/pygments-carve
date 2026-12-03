@@ -35,7 +35,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           repository: markup-carve/carve
-          ref: d2cb4d8878ea6144ad937ad01048b744d724dcfd
+          ref: 6cf7e6dd13bee285958b84b951dc788f540d2ddb
           path: spec-02
 
       - uses: actions/setup-python@v7
