@@ -18,7 +18,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Improvements
 
 - Snippet definitions (`{$name}: value`) and uses (`{{ $name }}`) are highlighted (#177).
-- Leaf extension lines, glued div names, heading continuation lines, typed metadata blocks after line 1 and ordered task items are highlighted (#178).
+- Leaf extension lines, glued div names, heading continuation lines, typed metadata blocks after line 1 and ordered task items are highlighted (#178, #180).
 
 ## [0.1.5] - 2026-11-12
 

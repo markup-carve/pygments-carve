@@ -257,6 +257,7 @@ TYPED_TOKENS = (Punctuation, Text, Keyword.Type, Text, Text,
 metadata_at = block.index(old._BaseCarveLexer.tokens['block'][9])
 block[metadata_at:metadata_at] = [
     (r'(?<=\n\n)^' + TYPED_BODY, bygroups(*TYPED_TOKENS)),
+    (r'^([ \t]+\n)' + TYPED_BODY, bygroups(Text, *TYPED_TOKENS)),
     (r'^((?:' + old._ATTRS + r'[ \t]*\n)+)' + TYPED_BODY, bygroups(Name.Attribute, *TYPED_TOKENS)),
 ]
 
