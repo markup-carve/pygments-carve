@@ -76,3 +76,10 @@ def test_ordered_task_box():
 def test_every_header_cell_mark():
     marks = [value for token, value in lex('|= x |= y |={<} z |\n') if token is Operator.Table.Header]
     assert marks == ['|=', '|=', '|=']
+
+
+@pytest.mark.parametrize('blank', [' ', '\t', '  \t '])
+def test_typed_metadata_after_a_whitespace_only_line(blank):
+    tokens = lex(f'a\n{blank}\n---yaml\ntitle: T\n---\nAfter\n')
+    assert (Keyword.Type, 'yaml') in tokens
+    assert (Comment.Special, 'title: T\n') in tokens
