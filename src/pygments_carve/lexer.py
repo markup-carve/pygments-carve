@@ -279,6 +279,6 @@ class CarveLexer(old._BaseCarveLexer):
 
     name = 'Carve 0.2'
     aliases = ['carve', 'crv']
-    filenames = ['*.crv', '*.carve']
+    filenames = ['*.crv']
     mimetypes = ['text/x-carve']
     tokens = rules
