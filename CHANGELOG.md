@@ -17,7 +17,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Deeply nested quotes, lists and inline content no longer raise
   `RecursionError` (#160).
 - The lexer no longer claims `*.carve` files; `.crv` is the only Carve file
-  extension.
+  extension (#187).
 
 ### Improvements
 
