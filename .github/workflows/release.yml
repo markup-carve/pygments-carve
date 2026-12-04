@@ -176,6 +176,12 @@ jobs:
           # them each collects zero cases, which reads as a pass.
           submodules: true
 
+      - uses: actions/checkout@v7
+        with:
+          repository: markup-carve/carve
+          ref: 0.2.0
+          path: spec-02
+
       - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
@@ -264,6 +270,8 @@ jobs:
           done
 
       - name: Install the wheel into a clean virtualenv and run the suite
+        env:
+          CARVE_SPEC_02: spec-02
         run: |
           set -euo pipefail
           python -m venv .gate
