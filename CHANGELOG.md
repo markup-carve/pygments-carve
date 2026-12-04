@@ -6,7 +6,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
-## [0.2.0] - 2026-11-27
+## [0.2.0] - 2026-12-04
 
 ### Breaking
 
@@ -21,11 +21,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - Snippet definitions (`{$name}: value`) and uses (`{{ $name }}`) are highlighted (#177).
 - Leaf extension lines, glued div names, heading continuation lines, typed metadata blocks after line 1 and ordered task items are highlighted (#178, #180).
-
-### Fixes
-
-- Deeply nested quotes, lists and inline content no longer raise
-  `RecursionError` (#160).
+- Typed metadata stays highlighted below a whitespace-only blank line (#182).
 
 ## [0.1.5] - 2026-11-12
 
