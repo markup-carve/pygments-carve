@@ -10,7 +10,17 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Breaking
 
-- Make the 0.2 lexer the `carve` and `crv` entry, remove the `carve2` aliases and 0.1 tests, and retain the shared scanner internally.
+- The `carve` and `crv` lexer highlights Carve 0.2; the Carve 0.1 lexer is gone (#156, #157).
+
+### Fixes
+
+- Deeply nested quotes, lists and inline content no longer raise
+  `RecursionError` (#160).
+
+### Improvements
+
+- Snippet definitions (`{$name}: value`) and uses (`{{ $name }}`) are highlighted (#177).
+- Leaf extension lines, glued div names, heading continuation lines, typed metadata blocks after line 1 and ordered task items are highlighted (#178, #180).
 
 ### Fixes
 
