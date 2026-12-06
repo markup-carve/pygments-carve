@@ -26,7 +26,3 @@ pygmentize -l carve page.crv
 - [Documentation index](docs/README.md)
 - [Lexer guide](docs/guide.md)
 - [Development](docs/development.md)
-
-## License
-
-[MIT](LICENSE)
