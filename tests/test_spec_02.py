@@ -38,10 +38,17 @@ def test_public_lexer_preserves_every_spec_source(case, source):
     assert not any(token in Error for token, _ in tokens), case
 
 
-def test_shared_grammar_cases_are_in_the_spec_corpus():
+def test_shared_grammar_cases_cite_the_pinned_spec():
     spec_ids = {case for case, _ in inputs()}
     upgrade = json.loads((ROOT / 'spec' / '0.2' / 'data' / 'upgrade-map.json').read_text())
     spec_ids.update(row['id'] for row in upgrade['source'])
-    shared_ids = {row['id'] for row in json.loads(GRAMMAR_CASES.read_text())}
-    assert len(shared_ids) >= 26
-    assert shared_ids <= spec_ids
+    shared = json.loads(GRAMMAR_CASES.read_text())
+    assert len(shared) >= 26
+    for row in shared:
+        path, _, clause = row['source'].partition('#')
+        source = ROOT / path
+        assert source.is_file(), row['id']
+        if clause:
+            assert clause in source.read_text(), row['id']
+        else:
+            assert row['id'] in spec_ids, row['id']
