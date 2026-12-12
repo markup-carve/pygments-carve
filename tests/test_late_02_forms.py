@@ -83,3 +83,14 @@ def test_typed_metadata_after_a_whitespace_only_line(blank):
     tokens = lex(f'a\n{blank}\n---yaml\ntitle: T\n---\nAfter\n')
     assert (Keyword.Type, 'yaml') in tokens
     assert (Comment.Special, 'title: T\n') in tokens
+
+@pytest.mark.parametrize('source, expected', [
+    ('a --> b', ['-->']), ('a <-- b', ['<--']), ('a <--> b', ['<-->']),
+    ('a ---> b', ['--->']), ('a <--- b', ['<---']), ('a <---> b', ['<--->']),
+    ('a ==> b', ['==>']), ('a <== b', ['<==']), ('a <==> b', ['<==>']),
+    ('a ===> b', ['===>']), ('a <=== b', ['<===']), ('a <===> b', ['<===>']),
+    ('a <=> b', []), ('a !== b', []), ('a <====> b', []),
+    ('a != b', ['!=']), ('a <= b', ['<=']), ('a >= b', ['>=']),
+])
+def test_exact_operator_runs(source, expected):
+    assert [value for token, value in lex(source) if token is Operator] == expected
