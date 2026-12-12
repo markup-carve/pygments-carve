@@ -12,6 +12,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - Highlight all twelve exact Carve 0.2.1 arrows and standalone comparison signs without coloring prefixes of longer runs (#192).
 
+### Improvements
+
+- Validate the release against the published Carve 0.2.1 spec and carve-grammars v0.2.2 (#194).
+
 ## [0.2.0] - 2026-12-04
 
 ### Breaking
