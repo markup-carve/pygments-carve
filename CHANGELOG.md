@@ -10,7 +10,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixes
 
-- Highlight all twelve exact Carve 0.2.1 arrows and standalone comparison signs without coloring prefixes of longer runs.
+- Highlight all twelve exact Carve 0.2.1 arrows and standalone comparison signs without coloring prefixes of longer runs (#192).
 
 ## [0.2.0] - 2026-12-04
 
