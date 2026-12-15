@@ -6,6 +6,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.2.2] - 2026-12-15
+
+### Improvements
+
+- Validate the lexer against the published Carve 0.2.2 corpus and carve-grammars v0.2.5 (#197).
+
 ## [0.2.1] - 2026-12-12
 
 ### Fixes
