@@ -51,3 +51,22 @@ def test_quote_depth_preserves_literal_marks():
     tokens = lex('> > ``` {.x}\n> > > \\*no\\*\n> > ```\n')
     assert (String.Backtick, '> \\*no\\*\n') in tokens
     assert (Name.Attribute, '{.x}') not in lex('>> ``` {.x}\n>> code\n>> ```\n')
+
+
+@pytest.mark.parametrize('attr', ['{_key=value}', '{.-foo}', '{#-id}', '{:en-US}', '{k="a}b"}'])
+def test_fence_attribute_parts(attr):
+    tokens = lex(f'``` {attr}\ncode *no*\n```\n\nafter *b*\n')
+    assert (Name.Attribute, attr) in tokens
+    assert (String.Backtick, 'code *no*\n') in tokens
+    assert (Generic.Strong, 'b') in tokens
+
+
+@pytest.mark.parametrize('info', ['', 'js ', '=html '])
+def test_backtick_in_attribute_prevents_pairing(info):
+    tokens = lex(f'``` {info}{{title="a`b"}}\n\n*after*\n')
+    assert (Generic.Strong, 'after') in tokens
+
+
+def test_indented_closer_in_nested_quote():
+    tokens = lex('> > ``` {.x}\n> > code *no*\n> >   ```\n')
+    assert (String.Backtick, 'code *no*\n') in tokens

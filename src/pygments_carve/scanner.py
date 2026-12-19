@@ -204,7 +204,14 @@ _LABEL = _label()
 
 #: C2-B-254: a run of glued blocks may stand alone or follow the
 #: final part. The opener guard supplies the optional leading space.
-_FENCE_ATTRS = r'(?:' + _ATTRS + r')+'
+_FENCE_PART = (
+    r'(?:[.#][A-Za-z0-9_-]+|:(?:[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*)?'
+    r'|[A-Za-z_][A-Za-z0-9_-]*=(?:"(?:[^"\\\n]|\\.)*"|\'(?:[^\'\\\n]|\\.)*\'|[^ \t\n}"\'\\|]+)'
+    r'|[A-Za-z][A-Za-z0-9_-]*)'
+)
+_FENCE_BLOCK = r'\{ *' + _FENCE_PART + r'(?: +' + _FENCE_PART + r')* *\}'
+_FENCE_ATTRS = r'(?:' + _FENCE_BLOCK + r')+'
+_NO_INFO_TICK = r'(?!`)(?![^\n]*`)'  # C2-B-118
 _FENCE_ATTR_TAIL = r'(?: *' + _FENCE_ATTRS + r')?'
 _CODE_PARTS = (
     r'(?:[A-Za-z0-9_+#./-]+(?: +"[^"\n]*")?(?: +\[[^\]\n]*\])?'
@@ -744,7 +751,7 @@ class _ContainerFenceScan(_ScanMatcher):
             closer = re.escape(char) + r'{%d,}[ \t]*(?=\n|\Z)' % len(run)
             if self.scan.quoted:
                 body = r'[ \t]*' + re.escape(opened.group(3)) + r'(?= |\n)[^\n]*\n'
-                closer = re.escape(prefix) + closer
+                closer = re.escape(prefix) + r'[ \t]*' + closer
             else:
                 # A blank line, or one with content at or past the column; the
                 # two cannot both take a line, so the search cannot backtrack.
@@ -1045,7 +1052,7 @@ _DESCRIPTION_COMMENT_FENCE = _CommentFence(
 
 #: A fence info string a container fence may carry: a raw format, or a
 #: conforming code fence info string.
-_ANY_FENCE_INFO = r'(?= ?(?:' + _RAW_INFO + '|' + _FENCE_INFO + r')?[ \t]*$)'
+_ANY_FENCE_INFO = _NO_INFO_TICK + r'(?= ?(?:' + _RAW_INFO + '|' + _FENCE_INFO + r')?[ \t]*$)'
 
 #: A fence on a list item's marker line, its closer at the item's content column.
 _ITEM_FENCE = _ContainerFence(
@@ -1065,7 +1072,7 @@ _DESCRIPTION_FENCE = _ContainerFence(
 _QUOTED_FENCE = _ContainerFence(
     r'^((?:\A\ufeff)?)([ \t]*)((?:> )*>)( )((`|~)\6{2,})' + _ANY_FENCE_INFO
     + r'([ \t]*)(=[a-zA-Z][\w+.-]*|[a-zA-Z][\w+#.-]*)?([^\n]*)(\n)',
-    r'((?:[^\n]*\n)*?)([ \t]*)(\3)(\4)(\5\6*)([ \t]*)',
+    r'((?:[^\n]*\n)*?)([ \t]*)(\3)(\4[ \t]*)(\5\6*)([ \t]*)',
     quoted=True)
 
 
@@ -2404,14 +2411,14 @@ class _BaseCarveLexer(RegexLexer, metaclass=_ScanMeta):
             # verbatim. It is emitted as one token including the `=`, because
             # the format word without its sigil is not the construct. Its tail
             # stays outside the format token used for delegation.
-            (_AttachedFence(r'^((?:\A\ufeff)?)(?:([ \t]+|' + _ATTACHED + r')|)((`|~)\4{2,})'
-             r'(?= ?' + _RAW_INFO + r'[ \t]*$)'
+            (_AttachedFence(r'^((?:\A\ufeff)?)(?:([ \t]+|' + _ATTACHED + r')|)((`|~)\4{2,})' + _NO_INFO_TICK
+             + r'(?= ?' + _RAW_INFO + r'[ \t]*$)'
              r'([ \t]*)(=[a-zA-Z][\w+.-]*)([^\n]*)(\n)' + _FENCE_TAIL),
              _fenced(6, Text, Text, Punctuation, None, Text, Keyword.Type,
                      using(this, state='infostring'), Text,
                      _BODY, Text, Punctuation, Text)),
-            (_AttachedFence(r'^((?:\A\ufeff)?)(?:([ \t]+|' + _ATTACHED + r')|)((`|~)\4{2,})'
-             r'(?= ?(?:' + _FENCE_INFO + r')?[ \t]*$|' + _RECOVERED_INFO + r')'
+            (_AttachedFence(r'^((?:\A\ufeff)?)(?:([ \t]+|' + _ATTACHED + r')|)((`|~)\4{2,})' + _NO_INFO_TICK
+             + r'(?= ?(?:' + _FENCE_INFO + r')?[ \t]*$|' + _RECOVERED_INFO + r')'
              r'([ \t]*)([A-Za-z0-9_+#./-]+)?([^\n]*)(\n)' + _FENCE_TAIL),
              _fenced(6, Text, Text, Punctuation, None, Text, Name.Builtin,
                      using(this, state='infostring'), Text,
@@ -2644,7 +2651,7 @@ class _BaseCarveLexer(RegexLexer, metaclass=_ScanMeta):
         'infostring': [
             (r'"[^"\n]*"', String.Double),
             (r'\[[^\]\n]*\]', Name.Label),
-            (_ATTRS, Name.Attribute),
+            (_FENCE_BLOCK, Name.Attribute),
             (r'[^\n]', Text),
         ],
 
