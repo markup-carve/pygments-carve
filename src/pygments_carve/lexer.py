@@ -100,20 +100,17 @@ block.insert(2, region)
 
 for index in (3, 4):
     rule = old._BaseCarveLexer.tokens['block'][index]
-    pattern = code_only(rule[0].pattern)
-    if index == 3:
-        pattern = pattern.replace(r'[\w+.-]*[ \t]*$)',
-                                  r'[\w+.-]*(?: +"[^"\n]*")?[ \t]*$)')
-    block[block.index(rule)] = changed(rule, old._AttachedFence(pattern))
+    block[block.index(rule)] = changed(rule, old._AttachedFence(code_only(rule[0].pattern)))
 for index in (5, 6):
     rule = old._BaseCarveLexer.tokens['block'][index]
     block[block.index(rule)] = changed(rule, code_only(rule[0]))
-for index in (7, 8):
-    rule = old._BaseCarveLexer.tokens['block'][index]
+for state, index in [('block', 7), ('block', 8), ('deflist', 3)]:
+    rule = old._BaseCarveLexer.tokens[state][index]
     scan = rule[0]
     opener = code_only(scan.opener)
     rest = code_only(scan.pattern[len(scan.opener):])
-    block[block.index(rule)] = changed(rule, old._ContainerFence(opener, rest, quoted=scan.quoted))
+    entries = rules[state]
+    entries[entries.index(rule)] = changed(rule, old._ContainerFence(opener, rest, quoted=scan.quoted))
 
 # Quote and line-block fence labels use a quoted title in 0.2.
 block.insert(block.index(old._BaseCarveLexer.tokens['block'][9]),
