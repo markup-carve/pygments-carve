@@ -202,23 +202,25 @@ def _label(depth=3, inner=r'[^\[\]\\\n]|\\.'):
 _LABEL = _label()
 
 
-#: A CONFORMING fence info string, as the guard on the pairing rules below.
-#:
-#: `code_fence_info` admits three shapes and nothing else - a language then an
-#: optional "title" then an optional [label], or a title then an optional label,
-#: or a label alone - and "a non-empty info string matches one of these three
-#: shapes or it is an INVALID-FENCE FALLBACK". The fallback is not cosmetic: an
-#: opener carrying a bare word after its language opens no block at all, and the
-#: corpus renders the whole of it as a paragraph holding an unpartnered code
-#: span. A pairing rule that ignored this would bury that paragraph as body.
-#:
-#: The ONE space before the info string is the grammar's, and is not a tab: five
-#: corpus documents pin a tab or a second space there as a paragraph.
-_FENCE_INFO = (
+#: C2-B-254: a run of glued blocks may stand alone or follow the
+#: final part. The opener guard supplies the optional leading space.
+_FENCE_PART = (
+    r'(?:[.#][A-Za-z0-9_-]+|:(?:[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*)?'
+    r'|[A-Za-z_][A-Za-z0-9_-]*=(?:"(?:[^"\\\n]|\\.)*"|\'(?:[^\'\\\n]|\\.)*\'|[^ \t\n}"\'\\|]+)'
+    r'|[A-Za-z][A-Za-z0-9_-]*)'
+)
+_FENCE_BLOCK = r'\{ *' + _FENCE_PART + r'(?: +' + _FENCE_PART + r')* *\}'
+_FENCE_ATTRS = r'(?:' + _FENCE_BLOCK + r')+'
+_NO_INFO_TICK = r'(?!`)(?![^\n]*`)'  # C2-B-118
+_FENCE_ATTR_TAIL = r'(?: *' + _FENCE_ATTRS + r')?'
+_CODE_PARTS = (
     r'(?:[A-Za-z0-9_+#./-]+(?: +"[^"\n]*")?(?: +\[[^\]\n]*\])?'
     r'|"[^"\n]*"(?: +\[[^\]\n]*\])?'
     r'|\[[^\]\n]*\])'
 )
+_FENCE_INFO = r'(?:' + _FENCE_ATTRS + '|' + _CODE_PARTS + _FENCE_ATTR_TAIL + ')'
+#: Raw tails are reported and discarded, but the fence opens (C2-B-105, C2-B-122).
+_RAW_INFO = r'=[a-zA-Z][\w+.-]*(?: +"[^"\n]*")?' + _FENCE_ATTR_TAIL
 
 
 #: How many lines a fenced body may hold before the fence stops pairing. See
@@ -748,8 +750,8 @@ class _ContainerFenceScan(_ScanMatcher):
         if walk is None:
             closer = re.escape(char) + r'{%d,}[ \t]*(?=\n|\Z)' % len(run)
             if self.scan.quoted:
-                body = r'[ \t]*>{%d}[^\n]*\n' % len(opened.group(3))
-                closer = re.escape(prefix) + closer
+                body = r'[ \t]*' + re.escape(opened.group(3)) + r'(?= |\n)[^\n]*\n'
+                closer = re.escape(prefix) + r'[ \t]*' + closer
             else:
                 # A blank line, or one with content at or past the column; the
                 # two cannot both take a line, so the search cannot backtrack.
@@ -1050,7 +1052,7 @@ _DESCRIPTION_COMMENT_FENCE = _CommentFence(
 
 #: A fence info string a container fence may carry: a raw format, or a
 #: conforming code fence info string.
-_ANY_FENCE_INFO = r'(?= ?(?:=[a-zA-Z][\w+.-]*|{0})?[ \t]*$)'.format(_FENCE_INFO)
+_ANY_FENCE_INFO = _NO_INFO_TICK + r'(?= ?(?:' + _RAW_INFO + '|' + _FENCE_INFO + r')?[ \t]*$)'
 
 #: A fence on a list item's marker line, its closer at the item's content column.
 _ITEM_FENCE = _ContainerFence(
@@ -1068,9 +1070,9 @@ _DESCRIPTION_FENCE = _ContainerFence(
 
 #: A fence behind a quote marker; every line to its closer carries the marker.
 _QUOTED_FENCE = _ContainerFence(
-    r'^((?:\A\ufeff)?)([ \t]*)(>+)([ \t]?)((`|~)\6{2,})' + _ANY_FENCE_INFO
+    r'^((?:\A\ufeff)?)([ \t]*)((?:> )*>)( )((`|~)\6{2,})' + _ANY_FENCE_INFO
     + r'([ \t]*)(=[a-zA-Z][\w+.-]*|[a-zA-Z][\w+#.-]*)?([^\n]*)(\n)',
-    r'((?:[^\n]*\n)*?)([ \t]*)(>+)([ \t]?)(\5\6*)([ \t]*)',
+    r'((?:[^\n]*\n)*?)([ \t]*)(\3)(\4[ \t]*)(\5\6*)([ \t]*)',
     quoted=True)
 
 
@@ -1502,10 +1504,9 @@ class _Braced(_Scan):
 #: A fence body read verbatim, and one behind a quote marker. Each is also the
 #: placeholder `_fenced` swaps for the language's own lexer.
 _BODY = using(this, state='fencebody')
-_QUOTED_BODY = using(this, state='quotedfencebody')
+_QUOTED_BODY = object()
 
 _CALLOUT = re.compile(r'<\d+>')
-_QUOTE_MARKER = re.compile(r'^[ \t]*>+[ \t]?', re.M)
 
 #: Language name -> its lexer, or None where Pygments has none.
 _LANGUAGES = {}
@@ -1578,7 +1579,7 @@ def _language(name):
     return hit
 
 
-def _delegated(language, quoted):
+def _delegated(language, quote):
     """A body action lexing the body with ``language``.
 
     The code callout markers, and behind a quote each line's marker, are taken
@@ -1588,9 +1589,10 @@ def _delegated(language, quoted):
     def action(lexer, match, ctx=None):
         text = match.group()
         marks = [(m.start(), m.end(), Name.Constant) for m in _CALLOUT.finditer(text)]
-        if quoted:
+        if quote:
+            marker = re.compile(r'^[ \t]*' + re.escape(quote) + r'(?: |$)', re.M)
             marks += [(m.start(), m.end(), Punctuation)
-                      for m in _QUOTE_MARKER.finditer(text) if m.end() > m.start()]
+                      for m in marker.finditer(text)]
         code, insertions, at, removed = [], [], 0, 0
         for start, end, ttype in sorted(marks):
             code.append(text[at:start])
@@ -1599,7 +1601,8 @@ def _delegated(language, quoted):
             at = end
         code.append(text[at:])
         base = match.start()
-        tokens = language.get_tokens_unprocessed(''.join(code))
+        source = ''.join(code)
+        tokens = language.get_tokens_unprocessed(source) if language else [(0, String.Backtick, source)]
         for index, ttype, value in do_insertions(insertions, tokens):
             yield base + index, ttype, value
     return action
@@ -1616,10 +1619,11 @@ def _fenced(lang, *actions):
     def action(lexer, match):
         name = (match.group(lang) or '').lstrip('=')
         language = _language(name) if name and lexer.handlecodeblocks else None
-        if language is None:
+        quote = match.group(3) if _QUOTED_BODY in actions else None
+        if language is None and not quote:
             return verbatim(lexer, match)
         return bygroups(*[
-            _delegated(language, quoted=part is _QUOTED_BODY)
+            _delegated(language, quote)
             if part is _BODY or part is _QUOTED_BODY else part
             for part in actions])(lexer, match)
     return action
@@ -2405,16 +2409,16 @@ class _BaseCarveLexer(RegexLexer, metaclass=_ScanMeta):
             #
             # A raw block's `=FORMAT` routes the payload to that output format
             # verbatim. It is emitted as one token including the `=`, because
-            # the format word without its sigil is not the construct. It takes
-            # no title and no label, so its guard is the format word alone.
-            (_AttachedFence(r'^((?:\A\ufeff)?)(?:([ \t]+|' + _ATTACHED + r')|)((`|~)\4{2,})'
-             r'(?= ?=[a-zA-Z][\w+.-]*[ \t]*$)'
+            # the format word without its sigil is not the construct. Its tail
+            # stays outside the format token used for delegation.
+            (_AttachedFence(r'^((?:\A\ufeff)?)(?:([ \t]+|' + _ATTACHED + r')|)((`|~)\4{2,})' + _NO_INFO_TICK
+             + r'(?= ?' + _RAW_INFO + r'[ \t]*$)'
              r'([ \t]*)(=[a-zA-Z][\w+.-]*)([^\n]*)(\n)' + _FENCE_TAIL),
              _fenced(6, Text, Text, Punctuation, None, Text, Keyword.Type,
                      using(this, state='infostring'), Text,
                      _BODY, Text, Punctuation, Text)),
-            (_AttachedFence(r'^((?:\A\ufeff)?)(?:([ \t]+|' + _ATTACHED + r')|)((`|~)\4{2,})'
-             r'(?= ?(?:' + _FENCE_INFO + r')?[ \t]*$|' + _RECOVERED_INFO + r')'
+            (_AttachedFence(r'^((?:\A\ufeff)?)(?:([ \t]+|' + _ATTACHED + r')|)((`|~)\4{2,})' + _NO_INFO_TICK
+             + r'(?= ?(?:' + _FENCE_INFO + r')?[ \t]*$|' + _RECOVERED_INFO + r')'
              r'([ \t]*)([A-Za-z0-9_+#./-]+)?([^\n]*)(\n)' + _FENCE_TAIL),
              _fenced(6, Text, Text, Punctuation, None, Text, Name.Builtin,
                      using(this, state='infostring'), Text,
@@ -2635,14 +2639,6 @@ class _BaseCarveLexer(RegexLexer, metaclass=_ScanMeta):
             (r'[^<]+|<', String.Backtick),
         ],
 
-        # The body of a fence behind a quote marker: each line's marker, then
-        # the line verbatim, as `fencebody` reads it.
-        'quotedfencebody': [
-            (r'^[ \t]*>+[ \t]?', Punctuation),
-            (r'<\d+>', Name.Constant),
-            (r'[^<\n]+|<|\n', String.Backtick),
-        ],
-
         # The language slot of a container fence, which may also be a raw
         # block's `=FORMAT`.
         'fencelang': [
@@ -2655,7 +2651,7 @@ class _BaseCarveLexer(RegexLexer, metaclass=_ScanMeta):
         'infostring': [
             (r'"[^"\n]*"', String.Double),
             (r'\[[^\]\n]*\]', Name.Label),
-            (_ATTRS, Name.Attribute),
+            (_FENCE_BLOCK, Name.Attribute),
             (r'[^\n]', Text),
         ],
 
