@@ -549,9 +549,9 @@ def _line_states(text):
             elif columns:
                 value = found, columns[-1]
                 marker = body + len(text[body:content].rstrip()) - 1
-                described = _column(text, at, marker) if text[marker] == ':' else None
+                described = _column(text, at, marker) if text[marker] == ':' and text[marker - 1] != ']' else None
             elif described is not None and value and found == value[0] and indent <= described and (
-                    text.startswith(':: ', content)):
+                    titled and text.startswith('::', content) and text[content + 2:stop].strip()):
                 # The next term of the list ends the description above it.
                 value, label = None, (found, indent)
             elif _CAPTION_START.match(text, content, stop) and (was_host or (value is None and not was_fresh)):

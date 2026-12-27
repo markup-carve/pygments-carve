@@ -164,3 +164,11 @@ def test_a_run_of_blocks_behind_an_image_is_read_once():
     start = time.process_time()
     lex('![a](b)' + '{.x}' * 2000 + ' and more\n')
     assert time.process_time() - start < 2
+
+
+def test_a_term_shaped_line_in_a_footnote_is_text():
+    assert not any(token is Generic.Subheading for token, _ in lex('[^n]: a\n:: term\n  more\n: b\n'))
+
+
+def test_an_empty_term_ends_no_description():
+    assert not any(token is Name.Namespace for token, _ in lex(':: a\n: b\n:: \n' + INCLUDE))
