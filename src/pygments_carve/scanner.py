@@ -101,50 +101,33 @@ _MARGIN = r'(?:\A\ufeff)?[ \t]*'
 _TABLE_ALIGN = r'(?:[<~>][\^~v]|\?[\^~v]|[<~>])'
 _HEADER_ALIGN_RUN = r'(?:[<>^v~]|\?[\^~v])*'
 
-#: One attribute of an attribute list, strictly: `{~ x ~}` must stay braced
-#: strikethrough rather than read as an alignment block.
-_ATTR_ITEM = (r'(?:[.#][A-Za-z0-9_][\w-]*|:[A-Za-z0-9-]*'
-              r'|[A-Za-z_][\w-]*=(?:"(?:[^"\\\n]|\\.)*"|\'(?:[^\'\\\n]|\\.)*\''
-              r'|[^\s{}|"\'\\]+)|[A-Za-z][\w-]*)')
+#: One part of an attribute block (C2-I-030). A quote is never a bare
+#: character: the engine renders `[x]{key=a"b}` as text.
+_ATTR_PART = (
+    r'(?:[.#][A-Za-z0-9_-]+|:(?:[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*)?'
+    r'|[A-Za-z_][A-Za-z0-9_-]*=(?:"(?:[^"\\\n]|\\.)*"|\'(?:[^\'\\\n]|\\.)*\'|[^ \t\n}"\'\\|]+)'
+    r'|[A-Za-z][A-Za-z0-9_-]*)'
+)
+
+#: One attribute block, brace to brace, and a run of glued ones.
+_ATTRS_ONE = r'\{ *' + _ATTR_PART + r'(?: +' + _ATTR_PART + r')* *\}'
+_ATTRS = r'(?:' + _ATTRS_ONE + r')+'
+
+#: What a bracketed span takes, which may be empty: `[x]{}`.
+_SPAN_ATTRS = r'(?:' + _ATTRS_ONE + r'|\{ *\})'
 
 #: A cell's braced alignment block, glued to `|` or `|=`: `|={>} Qty |`,
 #: `|{> .num} 12 |`, `|{?v} x |` (carve#5091 D3). Groups: brace, alignment,
 #: attribute list, padding, brace.
 _CELL_ALIGN_BLOCK = (r'(?:(?<=\|)|(?<=\|=))(\{)(' + _TABLE_ALIGN + r')'
-                     r'((?: +' + _ATTR_ITEM + r')*)( *)(\})(?= )')
+                     r'((?: +' + _ATTR_PART + r')*)( *)(\})(?= )')
 
 #: The same block with alignment only; ordinary attributes make a span glyph
 #: content, so only this one may hold a placeholder.
 _CELL_ALIGN_ONLY = (r'(?:(?<=\|)|(?<=\|=))(\{)(' + _TABLE_ALIGN + r')( *)(\})')
 
-#: One attribute block, brace to brace. Quoted values may contain a brace and
-#: an escaped quote; a single nested brace pair is allowed for a braced span
-#: written inside. A quote is never a bare character: the engine renders
-#: `[x]{key=a"b}` as text, and a `"` both alternatives could take made an
-#: unclosed run of quotes exponential (30 quotes, 2s, x2.6 per two more).
-_ATTRS = (
-    r'\{(?= *(?:[.:}\'"]|\#[\w-]+[\s}]|[A-Za-z][\w-]*(?:[=\s}]|$)))(?:'
-    r'"(?:[^"\\\n]|\\.)*"'
-    r"|'(?:[^'\\\n]|\\.)*'"
-    r'|\{[^{}\n]*\}'
-    r'|(?!(?<=[{\s])[.#](?!\w[\w-]*[\s}]))[^{}\n"\']'
-    r')*\}'
-)
-
-#: The block before the id and class check above. Only the reference definition
-#: uses it: whether an invalid block there still leaves a definition is open in
-#: markup-carve/carve#2122.
-_ATTRS_UNCHECKED = _ATTRS.replace(r'(?!(?<=[{\s])[.#](?!\w[\w-]*[\s}]))', '')
-
-
-#: The same block, as a STANDALONE ATTRIBUTE LINE, which may span lines:
-#:
-#:     {.a
-#:     .b}
-#:
-#: The inline form deliberately cannot, because an unclosed inline `{` would
-#: otherwise swallow the rest of the document.
-_ATTRS_LINE = _ATTRS.replace(r'[^{}\n', r'[^{}').replace(r'\{(?=', r'\{(?:\n[ \t]+)?(?=', 1)
+#: One block of a standalone attribute line.
+_ATTRS_LINE = _ATTRS_ONE
 
 
 def _wraps_past_brace(text, start, end):
@@ -204,14 +187,6 @@ def _label(depth=3, inner=r'[^\[\]\\\n]|\\.'):
 _LABEL = _label()
 
 
-#: C2-B-254: a run of glued blocks may stand alone or follow the
-#: final part. The opener guard supplies the optional leading space.
-_FENCE_PART = (
-    r'(?:[.#][A-Za-z0-9_-]+|:(?:[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*)?'
-    r'|[A-Za-z_][A-Za-z0-9_-]*=(?:"(?:[^"\\\n]|\\.)*"|\'(?:[^\'\\\n]|\\.)*\'|[^ \t\n}"\'\\|]+)'
-    r'|[A-Za-z][A-Za-z0-9_-]*)'
-)
-_FENCE_BLOCK = r'\{ *' + _FENCE_PART + r'(?: +' + _FENCE_PART + r')* *\}'
 _RAW_FORMAT = r'=[a-zA-Z][A-Za-z0-9_-]*'  # C2-B-225
 _NO_INFO_TICK = r'(?!`)(?![^\n]*`)'  # C2-B-118
 
@@ -1168,7 +1143,7 @@ _INLINE_ATTRS = Name.Attribute.Inline
 #: a shortcode, an image, or an attribute block glued to one of those.
 _ELEMENT_ENDS = (Punctuation, Name.Entity, Name.Label, Name.Constant, Name.Attribute,
                  String.Other)
-_LINK_ATTRS = r'(' + _LABEL + r')(?=' + _ATTRS + r')'
+_LINK_ATTRS = r'(' + _LABEL + r')(?=' + _SPAN_ATTRS + r')'
 #: A reference whose text or label crosses a line stays verbatim, interior and
 #: all (CARVE-P3-004): `[*x*` / `y][]` keeps its asterisks. A line break inside
 #: is one that keeps the paragraph open.
@@ -1222,7 +1197,7 @@ def _closes_item(text, line, start):
 #: what follows it.
 _PREFIX_MARKERS = re.compile(r'[ \t]*(?:(?:>|[-*+]|' + _ORDERED + r'|\[[ xX]\])[ \t]+)*')
 _GLUED_MARKER = re.compile(r'(?:[-*+]|' + _ORDERED + r')')
-_MARKER_ATTRS_RUN = re.compile(r'(?:' + _ATTRS + r')+(?=[ \t]+[^ \t\n])')
+_MARKER_ATTRS_RUN = re.compile(_ATTRS + r'(?=[ \t]+[^ \t\n])')
 #: A sub-lexed marker line ends at the end of its text, not at a newline.
 _MARKER_ATTRS_LINE = re.compile(r'[ \t]*(' + _ATTRS_LINE + r'(?:' + _ATTRS_LINE + r')*)[ \t]*(?:\n|\Z)')
 
@@ -1250,6 +1225,52 @@ class _AttrsLine(_Scan):
 
     def matcher(self, flags):
         return _AttrsLineMatcher(self.pattern, flags)
+
+
+class _AttrsRun(_Scan):
+    """A rule that starts with a run of attribute lines. It is tried at the
+    first of them alone, so a run it does not match is read once."""
+
+    def __init__(self, pattern):
+        super().__init__(pattern, '', ())
+
+    def matcher(self, flags):
+        return _AttrsRunMatcher(self.pattern, flags)
+
+
+class _AttrsRunMatcher:
+
+    def __init__(self, pattern, flags):
+        self.pattern = pattern
+        self.full = re.compile(pattern, flags).match
+
+    def match(self, text, pos=0):
+        if not text.startswith('{', pos):
+            return None
+        above = text.rfind('\n', 0, max(pos - 1, 0)) + 1
+        if pos and text[above] == '{' and _MARKER_ATTRS_LINE.fullmatch(text, above, pos):
+            return None
+        return self.full(text, pos)
+
+
+class _SpanAttrs(_AttrsRun):
+    """An attribute block, tried only where a brace closes on the line, so a
+    line of unclosed braces is not read once from each."""
+
+    def matcher(self, flags):
+        return _SpanAttrsMatcher(self.pattern, flags)
+
+
+class _SpanAttrsMatcher(_AttrsRunMatcher):
+
+    def match(self, text, pos=0):
+        if not text.startswith('{', pos):
+            return None
+        closers = _positions(text, '}', '}')
+        at = bisect.bisect_left(closers, pos)
+        if at == len(closers) or closers[at] > _line_end(text, pos):
+            return None
+        return self.full(text, pos)
 
 
 class _AttrsLineMatcher:
@@ -2088,7 +2109,7 @@ def _code_spans(text, start, end):
     return skips
 
 
-_ATTRS_BLOCK = re.compile(_ATTRS)
+_ATTRS_BLOCK = re.compile(_SPAN_ATTRS)
 _AUTOLINK_SPAN = re.compile(r'(?:' + _AUTOLINK_BODY + r')>')
 
 
@@ -2466,7 +2487,7 @@ class _BaseCarveLexer(RegexLexer, metaclass=_ScanMeta):
             (r'^(' + _MARGIN + r')(' + _MARKER_RUN + r')(\[)(?!@)(?!\^[^\]\n]+\]: +%%%)([^\]\n]+)(\]:)'
              r'( [' + _LINE_SPACE + r']*)([^' + _WHITE_SPACE + r']+)'
              r'(?:( )(?:("(?:\\"|[^"\n])*")|(\'(?:\\\'|[^\'\n])*\')))?'
-             r'(?:( )(' + _ATTRS_UNCHECKED + r'))?([ \t]*)$',
+             r'(?:( )(' + _ATTRS_ONE + r'))?([ \t]*)$',
              bygroups(Text, using(this, state='markerrun'), Punctuation, Name.Label,
                       Punctuation, Text, Name.Tag, Text, String.Double, String.Single,
                       Text, Name.Attribute, Text)),
@@ -2606,7 +2627,7 @@ class _BaseCarveLexer(RegexLexer, metaclass=_ScanMeta):
         'infostring': [
             (r'"[^"\n]*"', String.Double),
             (r'\[[^\]\n]*\]', Name.Label),
-            (_FENCE_BLOCK, Name.Attribute),
+            (_ATTRS_ONE, Name.Attribute),
             (r'[^\n]', Text),
         ],
 
@@ -2897,7 +2918,7 @@ class _BaseCarveLexer(RegexLexer, metaclass=_ScanMeta):
             (r'(?<![\w:]):[\w+-]+:(?![\w:])', Name.Constant),
 
             # An attribute block attached to the construct before it.
-            (_ATTRS, _INLINE_ATTRS),
+            (_SpanAttrs(_SPAN_ATTRS), _INLINE_ATTRS),
 
             # Bare emphasis delimiters, each carrying the word-boundary guards
             # the grammar states for it. "No bare delimiter emphasizes
