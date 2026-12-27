@@ -686,9 +686,9 @@ def _fence_stops(char, width, column, depth):
     return re.compile('^(?:' + closer + ')', re.M).finditer
 
 
-_REGION = (r'[ \t]*#(?:region[ \t]+[A-Za-z_][\w-]*|endregion(?:[ \t]+[A-Za-z_][\w-]*)?)[ \t]*$')
+_REGION = (r'[ \t]*#(?:region[ \t]+[A-Za-z_][A-Za-z0-9_-]*|endregion(?:[ \t]+[A-Za-z_][A-Za-z0-9_-]*)?)[ \t]*$')
 #: A `+` line that attaches the line below it to an item (C2-B-244).
-_PLUS_ATTACHES = re.compile(r'\+[ \t]*\n(?:[ \t]*%%(?!%|' + _REGION + r')[^\n]*\n)*(?=[^ \t\n])(?!%%' + _REGION + ')', re.M)
+_PLUS_ATTACHES = re.compile(r'\+[ \t]*\n(?:[ \t]*%%(?!%|' + _REGION + r')[^\n]*\n)*(?=[^ \t\n])(?!%%(?!%))', re.M)
 
 
 def _fence_end(text, at, run, column=0, depth=0, item=False):
@@ -697,7 +697,8 @@ def _fence_end(text, at, run, column=0, depth=0, item=False):
     The body runs to its closer, a run at least as long at any indent, or to
     the end of its container (C2-B-109 to C2-B-112): the first line without its
     ``depth`` quote markers, or the first nonblank one left of ``column``. In an
-    ``item`` a `+` with a line below it attaches the rest to the body.
+    ``item`` a `+` with a line below it attaches the rest to the body, unless
+    the line above it is blank or holds quote markers alone (C2-B-242).
     """
     for found in _fence_stops(run[0], len(run), column, depth)(text, at):
         line = found.start()
@@ -709,7 +710,7 @@ def _fence_end(text, at, run, column=0, depth=0, item=False):
         if depth:
             return line, False
         above = text.rfind('\n', 0, line - 1) + 1
-        attached = _PLUS_ATTACHES.match(text, line) if item and text[above:line].strip() else None
+        attached = _PLUS_ATTACHES.match(text, line) if item and text[above:line].strip(' \t>\n') else None
         if attached:
             return _fence_end(text, attached.end(), run)
         # Blank lines below an unclosed body are not its own.
@@ -731,36 +732,26 @@ def _indent(text, line):
 _LINE_COMMENT = re.compile(r'[ \t]*%%(?!%|' + _REGION + ')')
 
 
-_ITEM_MARKER = re.compile(r'(?:[-*]|' + _ORDERED + r'|\.)(?:' + _ATTRS + r')?[ \t]+')
-
-
-def _content_column(line, column):
-    """The column of the content behind the list marker at ``column``."""
-    cols = _columns(line)
-    return cols[_ITEM_MARKER.match(line, cols.index(column)).end()]
-
-
 def _fence_column(text, line):
     """``(column, item)``: the least column a line needs to stay in the container
     that holds the fence opener on the line at ``line``, 0 in no container, and
-    whether the opener stands at an item's content column or right of it.
+    whether that container is an item.
 
     A line past an item's, a description's or a note's marker is in it. The
     walk up to the marker is memoized like the one of `_owner_column`.
     """
     memo = _indexes(text).setdefault('fence-column', {})
     fenced = _indexes(text).setdefault('fenced', {})
-    indent = _indent(text, line)
-    limit, at, path, result = indent, line, [], None
+    limit, at, path, result = _indent(text, line), line, [], None
     while result is None:
         if not at or not limit:
-            result = 0, None
+            result = 0, False
             break
         if at in fenced:
             below = at
             at, closed = fenced[at]
-            if not closed:
-                # The line below ended the fence and its container.
+            if not closed and text[below:_line_end(text, below)].strip(' \t'):
+                # The line below ended the fence and the containers right of it.
                 limit = min(limit, _indent(text, below))
             stop = text.index('\n', at)
         else:
@@ -778,13 +769,12 @@ def _fence_column(text, line):
                 if column < limit]
         if held:
             column, kind = held[-1]
-            result = column + 1, _content_column(text[at:stop], column) if kind == 'item' else None
+            result = column + 1, kind == 'item'
         elif shape[1] or not _lazy(text, at):
             limit = min(limit, shape[0])
     for key in path:
         memo[key] = result
-    column, content = result
-    return column, content is not None and indent >= content
+    return result
 
 
 class _FenceScan(_ScanMatcher):

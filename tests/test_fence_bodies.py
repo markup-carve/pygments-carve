@@ -94,7 +94,8 @@ def test_an_attached_line_stays_in_the_fence_of_an_item(source):
     '- a\n\n  ```\n  foo\n+\n  *x*\n',
     '- a\n\n  ```\n  foo\n\n+\n*x*\n',
     '- a\n\n  ```\n  foo\n+\n%% #region r\n*x*\n',
-    '- a\n\n ```\n foo\n+\n*x*\n',
+    '- ```\n+\n  %% a\n%% b\n\n*x*\n',
+    '- ```\n  >\n+\n  %% note\n*x*\n',
     ':: t\n: a\n\n  ```\n  foo\n+\n*x*\n',
 ])
 def test_a_plus_that_attaches_nothing_ends_the_fence(source):
@@ -179,3 +180,17 @@ def test_any_info_string_without_a_backtick_opens_a_fence(first, prefix, info):
 
 def test_a_backtick_in_the_info_string_opens_no_fence():
     assert (Generic.Strong, 'b') in lex('~~~js `x`\n*b*\n~~~\n')
+
+
+@pytest.mark.parametrize('source', [
+    '- a\n\n ```\n foo\n+\n*x*\n',
+    '10. a\n\n  ```\n  foo\n+\n*x*\n  ```\n',
+    '- ```\n+\n%% #region café\n*x*\n',
+])
+def test_a_plus_attaches_to_any_fence_of_the_item(source):
+    assert '*x*' in code(source)
+
+
+def test_a_blank_line_that_ends_a_quoted_fence_leaves_its_item_open():
+    tokens = lex('- a\n\n  > ```\n\n  ```\n*x*\n')
+    assert (Generic.Strong, 'x') in tokens
