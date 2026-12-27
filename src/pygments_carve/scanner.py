@@ -116,15 +116,12 @@ _ATTRS = r'(?:' + _ATTRS_ONE + r')+'
 #: What a bracketed span takes, which may be empty: `[x]{}`.
 _SPAN_ATTRS = r'(?:' + _ATTRS_ONE + r'|\{ *\})'
 
-#: A cell's braced alignment block, glued to `|` or `|=`: `|={>} Qty |`,
-#: `|{> .num} 12 |`, `|{?v} x |` (carve#5091 D3). Groups: brace, alignment,
-#: attribute list, padding, brace.
-_CELL_ALIGN_BLOCK = (r'(?:(?<=\|)|(?<=\|=))(\{)(' + _TABLE_ALIGN + r')'
-                     r'((?: +' + _ATTR_PART + r')*)( *)(\})(?= )')
-
-#: The same block with alignment only; ordinary attributes make a span glyph
-#: content, so only this one may hold a placeholder.
-_CELL_ALIGN_ONLY = (r'(?:(?<=\|)|(?<=\|=))(\{)(' + _TABLE_ALIGN + r')( *)(\})')
+#: A cell's braced alignment block and the attribute blocks glued to it:
+#: `|={>} Qty |`, `|{> .num} 12 |`, `|{?v}{.x} y |` (carve#5091 D3). Groups:
+#: brace, alignment, attribute list, padding, brace, glued blocks.
+_ALIGN_PARTS = (r'(\{)(' + _TABLE_ALIGN + r')((?: *' + _ATTR_PART
+                + r'(?: +' + _ATTR_PART + r')*)?)( *)(\})((?:' + _ATTRS + r')?)')
+_CELL_ALIGN_BLOCK = r'(?:(?<=\|)|(?<=\|=))' + _ALIGN_PARTS
 
 #: One block of a standalone attribute line.
 _ATTRS_LINE = _ATTRS_ONE
@@ -222,15 +219,21 @@ _OTHER_OPENER = (
 )
 
 
-#: What a table row ends with: its closing pipe, optionally with a glued row
-#: attribute block.
-_ROW_END = r'[^\n]*\|(?:' + _ATTRS + r')?[ \t]*$'
+#: What may follow a row's closing pipe: a row attribute run, glued or after one
+#: space, then a comment that holds no pipe (C2-B-167).
+_ROW_TAIL = r'(?: ?' + _ATTRS + r')?(?:[ \t]+%%[^|\n]*|[ \t]*)$'
+
+#: The rest of a table row: its content, its unescaped closing pipe and the tail.
+#: An odd number of backtick runs before the last pipe and one more after it put the
+#: pipe in a code span, so such a line is no row.
+_CLOSING_PIPE = r'(?![^`\n]*`+(?:[^`\n]+`+[^`\n]+`+)*[^`\n]*\|[^|`\n]*`[^|\n]*$)[^\n]*(?<!\\)(?:\\\\)*\|'
+_ROW_END = _CLOSING_PIPE + _ROW_TAIL
 
 #: A line that ends an open paragraph. List markers, a caption and a lone `+`
 #: are not here: "list markers do not interrupt a paragraph", and the engine
 #: reads `para` then `- x` as one paragraph.
 _INTERRUPTER = (
-    r'(?:#{1,6}[ \t]|`{3,}|~{3,}|:{2,}|>(?=[ \t]|$)|\|(?=[^\n]*\|)|%%'
+    r'(?:#{1,6}[ \t]|`{3,}|~{3,}|:{2,}|>(?=[ \t]|$)|\|(?=' + _ROW_END + r')|%%'
     r'|\*\[[A-Za-z0-9]+\]: |\[[^\]\n]*\]:'
     r'|(?:' + _ATTRS_LINE + r')+[ \t]*$'
     r'|(?:\*[ \t]*){3,}$|(?:-[ \t]*){3,}$|(?:_[ \t]*){3,}$)'
@@ -253,7 +256,7 @@ _PARAGRAPH_START = (r'(?:\A|(?<=\n\n))(?=[^ \t\n])'
 #: A block a container's marker line may hold after the marker: `> - item`,
 #: `- # H`, `: - item`. The rest of the line is then lexed as a block of its own.
 _NESTED = (
-    r'(?:#{1,6}[ \t]|>(?=[ \t]|$)|`{3,}|~{3,}|:{3,}|\|(?=[^\n]*\|[ \t]*$)'
+    r'(?:#{1,6}[ \t]|>(?=[ \t]|$)|`{3,}|~{3,}|:{3,}|\|(?=' + _ROW_END + r')'
     r'|\+(?=[ \t]*$)|(?:[-*]|' + _ORDERED + r'|\.)(?:' + _ATTRS + r')?(?= +[ \t]*[^ \t\n]))'
 )
 _NESTED_TAIL = r'(?:([ \t]+)(?=' + _NESTED + r')([^\n]*))?'
@@ -1654,28 +1657,112 @@ def _silent(lexer, match):
     return iter(())
 
 
-_ROW_LINE = re.compile(
-    r'[ \t]*' + _MARKER_RUN + r'\|[^\n]*\|(?:' + _ATTRS + r')?[ \t]*$')
-_PLUS_ROW_LINE = re.compile(r'[ \t]*\+[ \t][^\n]*\|(?:' + _ATTRS + r')?[ \t]*$')
+#: A line that continues a table: a row, a `+` row or a comment line, which the
+#: table skips. A region marker or a comment fence ends it.
+_TABLE_LINE = re.compile(
+    r'^(' + _MARGIN + _MARKER_RUN + r'(?:\[[ xX_>?/!-]\][ \t]+|::?[ \t]+|\[\^[^\]\n]+\]:[ \t]+)?)'
+    r'(?:(\|' + _CLOSING_PIPE + r')' + _ROW_TAIL + r'|(\+' + _CLOSING_PIPE + r')[ \t]*$'
+    r'|(%%)(?!%|' + _REGION + r')[^\n]*$)', re.M)
+#: An escape, a closed code span, a lone backtick run or a separator.
+_ROW_PART = re.compile(r'\\[^\n]|(?<!`)(`+)(?!`)[^\n]*?(?<!`)\1(?!`)|`+|(\|)')
+_CELL = re.compile(r'(=(?=[ \t{<>?~]|$))?(?:' + _ALIGN_PARTS + '|' + _ATTRS + r')?[ \t]*(?:([<^])[ \t]*)?$')
+#: The last marker before a row on a marker line.
+_ROW_HOST = re.compile(r'(?:[-*.]|' + _ORDERED + r'|::?|\[\^[^\]\n]+\]:)(?:' + _ATTRS + r')?[ \t]+(?:\[.\][ \t]+)?(?:>[ \t]+)*$')
 
 
-def _line_above(text, start):
-    """The line ending just before offset `start`, or None at the first line."""
-    if start == 0:
-        return None
-    return text[text.rfind('\n', 0, start - 1) + 1:start - 1]
+def _cells(text, start, end):
+    """``(header, mark, offset)`` of each cell of the row ``text[start:end]``."""
+    cells, last = [], None
+    for part in _ROW_PART.finditer(text, start, end):
+        if part.group(2) is None:
+            continue
+        if last is not None:
+            found = _CELL.match(text, last, part.start())
+            if found:
+                cells.append((found.group(1) is not None, found.group(8) or '', found.start(8)))
+            else:
+                cells.append((text[last] == '=' and text[last + 1] in ' \t{<>?~', '', last))
+        last = part.end()
+    return cells
 
 
-def _decisions(lexer, text):
-    """Per-document record of each `+ ... |` line's reading, keyed by line offset.
+def _place(cells, above):
+    """``(origins, marks)`` of one row under the cells ``above`` it (C2-B-172).
 
-    Reusing the reading of the nearest `+` line above keeps the lookback linear.
+    An origin is ``[column, width, own]``: where the cell begins, how many
+    columns it covers, and whether it is written in this row.
     """
-    memo = getattr(lexer, '_plus_decisions', None)
-    if memo is None or memo[0] is not text:
-        memo = (text, {})
-        lexer._plus_decisions = memo
-    return memo[1]
+    row, marks = [], []
+    for column, (_, mark, at) in enumerate(cells):
+        if mark == '<' and row and row[-1][2]:
+            row[-1][1] += 1
+            row.append(row[-1])
+        elif (mark == '^' and column < len(above) and above[column][0] == column
+                and above[column][1] == 1):
+            row.append([column, 1, False])
+        else:
+            row.append([column, 1, True])
+            continue
+        marks.append(at)
+    return row, marks
+
+
+_ROW_GROUPS = re.compile(r'\b(?:header|body|footer)-rows\b')
+
+
+def _past_quotes(prefix, count):
+    """What follows the first ``count`` quote markers of a row's prefix."""
+    at = 0
+    for _ in range(count):
+        at = prefix.index('>', at) + 1
+    return prefix[at:]
+
+
+def _tables(text):
+    """``(marks, rows)``: the offset of every span mark that merges cells, and
+    of the `+` of every row that continues the one above it."""
+    memo = _indexes(text)
+    if 'tables' in memo:
+        return memo['tables']
+    marks, joined = set(), set()
+    above, head, expected, depth, column = None, False, -1, 0, 0
+    outer, declared = 0, False
+    for line in _TABLE_LINE.finditer(text):
+        if line.group(4) and line.start() == expected and not line.group(1).strip(' \t>'):
+            # A comment line closes no container (C2-B-137).
+            expected = line.end() + 1
+            continue
+        prefix = line.group(1).expandtabs(4)
+        hosted = _ROW_HOST.search(prefix)
+        inner = _past_quotes(prefix, outer) if prefix.count('>') == depth else ''
+        if (line.start() != expected or hosted or prefix.count('>') != depth
+                or len(inner) - len(inner.lstrip(' ')) < column):
+            above, depth = None, prefix.count('>')
+            # The quotes outside the item that holds the table, and the least
+            # indent behind them that keeps a row in it.
+            outer = prefix.count('>', 0, hosted.start()) if hosted else 0
+            column = len(_past_quotes(prefix[:hosted.start()], outer)) + 1 if hosted else 0
+            # `header-rows` moves the end of the head, so there every mark counts.
+            attributes = text[max(line.start() - 500, 0):line.start()]
+            declared = _ROW_GROUPS.search(attributes, attributes.rfind('\n\n') + 1) is not None
+        expected = line.end() + 1
+        if line.group(2):
+            cells = _cells(text, *line.span(2))
+            row, found = _place(cells, above or [])
+            leads = (above is None or head) and any(cell[0] for cell in cells) and all(
+                cell[0] or cell[2] in found for cell in cells)
+            if declared:
+                found = [cell[2] for cell in cells if cell[1]]
+            elif head and not leads:
+                row, found = _place(cells, [])
+            above, head = row, leads
+            marks.update(found)
+        elif line.group(3) and above is not None:
+            joined.add(line.start(3))
+            width = sum(1 for part in _ROW_PART.finditer(text, *line.span(3)) if part.group(2))
+            above.extend([at, 1, True] for at in range(len(above), width))
+    memo['tables'] = marks, joined
+    return marks, joined
 
 
 _BLOCK_OPENER = re.compile(
@@ -1996,21 +2083,22 @@ def _definition_plus(lexer, match):
     yield match.start(), Punctuation if end >= 0 and _FLUSH_BLOCK.match(text, end + 1) else Text, '+'
 
 
+def _span_mark(lexer, match):
+    """A cell that is only `<` or `^`; behind a cell prefix the padding is text."""
+    token = Operator.Table.Colspan if match.group(2) == '<' else Operator.Table.Rowspan
+    if match.string[match.start() - 1] == '|':
+        yield match.start(), token, match.group()
+        return
+    yield from bygroups(Text, token, Text)(lexer, match)
+
+
 def _continuation_row(lexer, match):
     """A `+ ... |` line is a row only directly under a table row."""
     margin, plus, rest = match.group(1, 2, 3)
-    decided = _decisions(lexer, match.string)
-    above = _line_above(match.string, match.start())
-    if above is None:
-        is_row = False
-    elif _PLUS_ROW_LINE.match(above):
-        is_row = decided.get(match.start() - len(above) - 1, False)
-    else:
-        is_row = _ROW_LINE.match(above) is not None
-    decided[match.start()] = is_row
+    is_row = match.start(2) in _tables(match.string)[1]
     yield match.start(1), Text, margin
     yield match.start(2), Punctuation.Table.Continuation if is_row else Text, plus
-    stack = ('root', 'tablerow') if is_row else ('root', 'paragraph')
+    stack = ('root', 'tablefragment') if is_row else ('root', 'paragraph')
     for index, token, value in lexer.get_tokens_unprocessed(rest, stack):
         yield match.start(3) + index, token, value
 
@@ -2259,8 +2347,9 @@ class _BaseCarveLexer(RegexLexer, metaclass=_ScanMeta):
         self.handlecodeblocks = get_bool_opt(options, 'handlecodeblocks', True)
 
     def get_tokens_unprocessed(self, text, stack=('root',)):
-        tokens = self._attach_attributes(text, self._iter_tokens(text, stack))
-        if tuple(stack) != ('root',) or '[^' not in text:
+        whole = tuple(stack) == ('root',)
+        tokens = self._attach_attributes(text, self._iter_tokens(text, stack), whole)
+        if not whole or '[^' not in text:
             yield from tokens
             return
         # A footnote reference with no definition in the document is text, and
@@ -2303,14 +2392,14 @@ class _BaseCarveLexer(RegexLexer, metaclass=_ScanMeta):
             else:
                 yield base + index, token, value
 
-    def _attach_attributes(self, text, tokens):
+    def _attach_attributes(self, text, tokens, whole):
         # The inline attribute rule matches `{...}` anywhere; after plain
         # brackets such as `(a){.c}` or `\[x]{.c}` the engine keeps it as text.
         # It attaches only to the element right before it (`08-attributes.ebnf`):
         # after a space, a word or the line start the braces are text.
         start = end = -1
         closers = {}
-        paragraphs = None
+        paragraphs = marks = None
         previous = None
         run_end = -1
         for index, token, value in tokens:
@@ -2334,6 +2423,13 @@ class _BaseCarveLexer(RegexLexer, metaclass=_ScanMeta):
                     attached = (any(previous in end for end in _ELEMENT_ENDS)
                                 and not before.isspace())
                 token = Name.Attribute if attached else Text
+            elif whole and (token is Operator.Table.Colspan or token is Operator.Table.Rowspan):
+                # The row above decides whether a mark merges cells, and only
+                # the whole document shows it. One that merges none is text.
+                if marks is None:
+                    marks = _tables(text)[0]
+                if index + len(value) - len(value.lstrip()) not in marks:
+                    token = Text
             previous = token
             yield index, token, value
 
@@ -2546,7 +2642,7 @@ class _BaseCarveLexer(RegexLexer, metaclass=_ScanMeta):
             # Tables. The header marker, the alignment run and the separator row
             # are their own tokens; cell content is lexed inline.
             # A `continuation_row` ends in `|`; without one the line is prose.
-            (r'^(' + _MARGIN + r')(\+)(?=[^\n]*\|[ \t]*$)([^\n]*)', _continuation_row),
+            (r'^(' + _MARGIN + r')(\+)(?=' + _CLOSING_PIPE + r'[ \t]*$)([^\n]*)', _continuation_row),
             # A row ends in `|`, or in `|` and a glued row attribute block:
             # `| a | b` with no closing pipe is a paragraph.
             (r'^(' + _MARGIN + r')(\|=)(' + _HEADER_ALIGN_RUN + r')(?=' + _ROW_END + r')',
@@ -2661,32 +2757,33 @@ class _BaseCarveLexer(RegexLexer, metaclass=_ScanMeta):
             # pipe is part of it, so `|=` reads as one construct.
             (r'(\|=)(' + _HEADER_ALIGN_RUN + r')',
              bygroups(Operator.Table.Header, Operator.Table.Alignment)),
-            # A braced alignment block, optionally holding a span placeholder.
-            (_CELL_ALIGN_ONLY + r'( +)(\^)( *)(?=\|)',
-             bygroups(Name.Attribute, Operator.Table.Alignment, Name.Attribute,
-                      Name.Attribute, Text, Operator.Table.Rowspan, Text)),
-            (_CELL_ALIGN_ONLY + r'( +)(<)( *)(?=\|)',
-             bygroups(Name.Attribute, Operator.Table.Alignment, Name.Attribute,
-                      Name.Attribute, Text, Operator.Table.Colspan, Text)),
             (_CELL_ALIGN_BLOCK,
              bygroups(Name.Attribute, Operator.Table.Alignment, Name.Attribute, Name.Attribute,
-                      Name.Attribute)),
-            # A header span placeholder: `|= ^ |`, `|= < |` (carve#4980).
-            (r'(?<=\|=)( +)(\^)( *)(?=\|)', bygroups(Text, Operator.Table.Rowspan, Text)),
-            (r'(?<=\|=)( +)(<)( *)(?=\|)', bygroups(Text, Operator.Table.Colspan, Text)),
+                      Name.Attribute, Name.Attribute)),
+            # `_attach_attributes` turns a mark that merges nothing back into text.
+            (r'(?<=[|=}])([ \t]*)([<^])([ \t]*)(?=\|)', _span_mark),
             # A separator row cell, in the native and the GFM spelling.
             (r'(?<=\|)[ \t]*:?-{2,}:?[ \t]*(?=\|)', Punctuation),
-            (r'(?<=\|)[ \t]*\^[ \t]*(?=\|)', Operator.Table.Rowspan),
-            (r'(?<=\|)[ \t]*<[ \t]*(?=\|)', Operator.Table.Colspan),
             (r'(?<=\|)[ \t]*[<>^v~]{1,2}[ \t]*(?=\|)', Operator.Table.Alignment),
             # `|< |` is a colspan cell, not an alignment run (as in the TextMate grammar).
             (r'(\|)(?!<[ \t]*\|)(' + _TABLE_ALIGN + r')(?=[ \t])',
              bygroups(Punctuation.Table, Operator.Table.Alignment)),
             (r'\|', Punctuation.Table),
             include('inlinecontent'),
-            # An unclosed code run in a row stops at the row's closing pipe.
-            (r'(?<!`)(`+)(?!`)([^\n]*?)(?=\|(?:' + _ATTRS + r')?[ \t]*$)',
-             bygroups(Punctuation, String.Backtick)),
+            # Row attributes, one space past the closing pipe.
+            (r'(?<=\|)( )(' + _ATTRS + r')(?=(?:[ \t]+%%[^|\n]*|[ \t]*)$)', bygroups(Text, Name.Attribute)),
+            # A run with no partner on the row is text.
+            (r'`+', Text),
+            (_plain_run(r'|'), Text),
+            (r'[^\n|]', Text),
+        ],
+
+        # A `+` row continues cell text, so it has no cell prefix (C2-B-185).
+        'tablefragment': [
+            (r'$', Text, '#pop'),
+            (r'\|', Punctuation.Table),
+            include('inlinecontent'),
+            (r'`+', Text),
             (_plain_run(r'|'), Text),
             (r'[^\n|]', Text),
         ],

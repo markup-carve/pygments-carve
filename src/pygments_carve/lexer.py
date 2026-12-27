@@ -159,7 +159,9 @@ block[attribute_at:attribute_at] = [
 # A header mark is still structural. Glued alignment marks and GFM separator
 # rows are ordinary cell content in 0.2.
 header = old._BaseCarveLexer.tokens['block'][32]
-block[block.index(header)] = changed(header, r'^(' + old._MARGIN + r')(\|=)()(?=' + old._ROW_END + r')')
+HEADER_MARK = r'\|=(?=[ \t{<>?~|]|$)'
+block[block.index(header)] = changed(
+    header, r'^(' + old._MARGIN + r')(' + HEADER_MARK + r')()(?=' + old._ROW_END + r')')
 cell = old._BaseCarveLexer.tokens['block'][33]
 block[block.index(cell)] = changed(cell, r'^(' + old._MARGIN + r')(\|)()(?=' + old._ROW_END + r')')
 
@@ -180,13 +182,13 @@ for index in (23, 24, 27, 29, 30):
 # Only fences, rows, star breaks, valid region lines and blank lines interrupt
 # a plain paragraph. Heading, quote and attribute lines are lazy text.
 interrupt = (r'(?=[ \t]*(?:\n|\Z)|[ \t]*(?:`{3,}|:{3,}|%{3,}'
-             r'|\|(?=[^\n]*\|[ \t]*$)|\*{3,}[ \t]*$'
+             r'|\|(?=' + old._ROW_END + r')|\*{3,}[ \t]*$'
              r'|%%[ \t]*#(?:region[ \t]+[A-Za-z_][\w-]*'
              r'|endregion(?:[ \t]+[A-Za-z_][\w-]*)?)[ \t]*$))')
 rules['paragraph'][0] = changed(rules['paragraph'][0], r'\n' + interrupt)
 
 table = rules['tablerow']
-for index in (1, 7, 10, 11):
+for index in (1, 4, 5, 6):
     table.remove(old._BaseCarveLexer.tokens['tablerow'][index])
 
 inline = rules['inlinecontent']
@@ -266,7 +268,7 @@ block.insert(task, (
     bygroups(Text, Number.Integer, Text, Name.Constant)))
 
 # Every `|=` cell prefix in a row is a header cell mark (C2-B-171).
-table.insert(0, (r'\|=(?=[ \t{<>?~|]|$)', Operator.Table.Header))
+table.insert(0, (HEADER_MARK, Operator.Table.Header))
 
 
 class CarveLexer(old._BaseCarveLexer):
