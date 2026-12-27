@@ -237,11 +237,15 @@ _ROW_TAIL = r'(?: ?' + _ATTRS + r')?(?:[ \t]+%%[^|\n]*|[ \t]*)$'
 #: A pipe behind an odd number of backtick runs.
 _PIPE_AFTER_TICK = r'[^`\n]*`+(?:[^`\n]+`+[^`\n]+`+)*[^`\n]*\|'
 
+#: Row content whose code spans all close, up to a pipe with a row tail behind it.
+_CLOSED_ROW = (r'(?:[^`\\\n]|\\[^\n]|(?<!`)(?:`[^`\n]+`|``[^`\n]+``|```[^`\n]+```)(?!`))*\|'
+               + _ROW_TAIL)
+
 #: The rest of a table row: its content, its unescaped closing pipe and the tail.
 #: An odd number of backtick runs before the last pipe and one more after it put the
 #: pipe in a code span, so such a line is no row, unless that pipe is in the tail.
-_CLOSING_PIPE = (r'(?!(?=' + _PIPE_AFTER_TICK + r'(?=' + _ROW_TAIL + r')[^\n]*`)'
-                 + _PIPE_AFTER_TICK + r'[^|`\n]*`[^|\n]*$)[^\n]*(?<!\\)(?:\\\\)*\|')
+_CLOSING_PIPE = (r'(?:(?=' + _CLOSED_ROW + r')|(?!' + _PIPE_AFTER_TICK
+                 + r'[^|`\n]*`[^|\n]*$))[^\n]*(?<!\\)(?:\\\\)*\|')
 _ROW_END = _CLOSING_PIPE + _ROW_TAIL
 
 #: A line that ends an open paragraph. List markers, a caption and a lone `+`
@@ -503,6 +507,7 @@ _ABSORBED = re.compile(
     r'|%%(?!%|[ \t]*#(?:region|endregion)\b)|::[a-zA-Z](?:[\w-]*[a-zA-Z0-9])?\[[^\n]*\](?:' + _ATTRS + r')?[ \t]*$'
     r'|(?:' + _ATTRS + '|' + _INCLUDE + r')[ \t]*$')
 _ATTRS_ALONE = re.compile(r'(?:' + _ATTRS_LINE + r')+[ \t]*$')
+_QUOTED_ATTRS = re.compile(r'(?:>[ \t]+)+' + _ATTRS + r'[ \t]*$')
 
 
 _FRONT_MATTER = re.compile(r'\ufeff?---(?: ?[A-Za-z0-9]+)?[ \t]*\n(?:[^\n]*\n)*?---[ \t]*(?:\n|\Z)')
@@ -561,7 +566,8 @@ def _line_states(text):
             label = None
             columns = _content_columns(text, body, stop, at)
             content = _past_markers(text, body, stop) if columns else body
-            absorbed = _ABSORBED.match(text, content, stop) is not None
+            absorbed = _ABSORBED.match(text, content, stop) is not None or (
+                columns and _QUOTED_ATTRS.match(text, content, stop) is not None)
             titled = _HEADING_START.match(text, content, stop) is not None
             if content == stop or (absorbed and columns) or (
                     not absorbed and _OWN_BLOCK.match(text, content, stop)) or (
@@ -1986,11 +1992,11 @@ def _silent(lexer, match):
 
 #: A line that continues a table: a row, a `+` row or a comment line, which the
 #: table skips. A region marker or a comment fence ends it. An attribute line
-#: belongs to the table below it.
+#: belongs to the table below it, also across a region marker (C2-B-137).
 _TABLE_LINE = re.compile(
     r'^(' + _MARGIN + _MARKER_RUN + r'(?:\[[ xX_>?/!-]\][ \t]+|::?[ \t]+|\[\^[^\]\n]+\]:[ \t]+)?)'
     r'(?:(\|' + _CLOSING_PIPE + r')' + _ROW_TAIL + r'|(\+' + _CLOSING_PIPE + r')[ \t]*$'
-    r'|(%%)(?!%|' + _REGION + r')[^\n]*$|(' + _ATTRS + r')[ \t]*$)', re.M)
+    r'|(%%)(?!%|' + _REGION + r')[^\n]*$|(' + _ATTRS + r')[ \t]*$|(%%' + _REGION + r'))', re.M)
 #: An escape, a closed code span, a lone backtick run or a separator.
 _ROW_PART = re.compile(r'\\[^\n]|(?<!`)(`+)(?!`)[^\n]*?(?<!`)\1(?!`)|`+|(\|)')
 _CELL = re.compile(r'(=(?=[ \t{<>?~]|$))?(?:' + _ALIGN_PARTS + '|' + _ATTRS + r')?[ \t]*(?:([<^])[ \t]*)?$')
@@ -2044,19 +2050,25 @@ def _past_quotes(prefix, count):
 
 
 def _tables(text):
-    """``(tables, joined)``: the attribute lines and the rows of every table, and
-    the offset of the `+` of every row that continues the one above it. An
-    attribute line is ``(offset, blocks)``; a row is its cells, or the number of
-    cells of a `+` row."""
+    """``(tables, joined)``: the attribute lines, the first row and the rows of
+    every table, and the offset of the `+` of every row that continues the one
+    above it. The lines are matches; a row is its cells, or the number of cells
+    of a `+` row."""
     memo = _indexes(text)
     if 'tables' in memo:
         return memo['tables']
     tables, joined = [], set()
     rows, attributes, expected, depth, column, outer = None, [], -1, 0, 0, 0
     for line in _TABLE_LINE.finditer(text):
-        if line.group(4) and line.start() == expected and not line.group(1).strip(' \t>'):
+        if (line.group(4) or line.group(6)) and line.start() == expected and not line.group(1).strip(' \t>'):
             # A comment line closes no container (C2-B-137).
             expected = line.end() + 1
+            if line.group(6):
+                # A region marker is a block, so one left of the item ends it.
+                prefix = line.group(1).expandtabs(4)
+                rows = None
+                if prefix.count('>') != depth or len(_past_quotes(prefix, outer)) < column:
+                    attributes = []
             continue
         prefix = line.group(1).expandtabs(4)
         hosted = _ROW_HOST.search(prefix)
@@ -2071,11 +2083,11 @@ def _tables(text):
         expected = line.end() + 1
         if line.group(5):
             rows = None
-            attributes.append((line.start(), line.group(5)))
+            attributes.append(line)
         elif line.group(2):
             if rows is None:
                 rows = []
-                tables.append((attributes, rows))
+                tables.append((attributes, line, rows))
                 attributes = []
             rows.append(_cells(text, *line.span(2)))
         elif line.group(3) and rows is not None:
@@ -2093,7 +2105,8 @@ def _count(value):
         return 1
     if not re.fullmatch('[0-9]+', value):
         return None
-    return int(value) if len(value) < 10 else 10 ** 9
+    digits = value.lstrip('0') or '0'
+    return int(digits) if len(digits) < 10 else 10 ** 9
 
 
 def _counts(value, length=None):
@@ -2103,15 +2116,46 @@ def _counts(value, length=None):
     return None if None in counts or length not in (None, len(counts)) else counts
 
 
-def _table_values(text, attributes):
-    """The keys and values of a table's attribute lines."""
+def _container(text, line):
+    """``(depth, column)`` of the container that holds a line of ``_tables``, the
+    column counted from the last quote marker."""
+    at, prefix = line.start(), line.group(1)
+    _, width, base, indent = _line_prefix(text, at, line.end())
+    columns = _content_columns(text, at + width, line.end(), at)
+    depth = prefix.count('>')
+    if not columns:
+        return depth, _owner_column(text, at, indent, depth, base)[0] - base
+    return depth, 0 if prefix.rstrip().endswith('>') else columns[-1] - base
+
+
+#: A link definition, whose attributes may stand on an indented line below it.
+_DEFINITION_LINE = re.compile(r'([ \t]*)\[(?!\^)[^\]\n]+\]:[ \t]')
+
+
+def _taken_by_block_above(text, line):
+    """Whether a paragraph, heading or link definition above the attribute line takes it."""
+    if any(line.end() + 1 in state for state in _line_states(text)):
+        return True
+    _, _, base, indent = _line_prefix(text, line.start(), line.end())
+    definition = _DEFINITION_LINE.match(text, text.rfind('\n', 0, max(line.start() - 1, 0)) + 1)
+    if definition and indent > len(definition.group(1)):
+        return True
+    # A list marker interrupts a paragraph only inside a list item.
+    above = _open_paragraph(text, line.start())
+    return above is not None and above[1] <= base
+
+
+def _table_values(text, attributes, row):
+    """The keys and values of the attribute lines of the table that starts with ``row``."""
     values = {}
-    # An open paragraph takes the attribute lines as text.
-    if attributes and _open_paragraph(text, attributes[0][0]) is None:
-        for _, blocks in attributes:
-            for part in re.findall(_ATTR_PART, blocks):
-                key, _, value = part.partition('=')
-                values[key] = value[1:-1] if value[:1] in ('"', "'") else value
+    for line in attributes:
+        if _taken_by_block_above(text, line) or _container(text, line) != _container(text, row):
+            continue
+        for part in re.findall(_ATTR_PART, line.group(5)):
+            key, _, value = part.partition('=')
+            if value[:1] in ('"', "'"):
+                value = re.sub(r'\\([!-/:-@\[-`{-~])', r'\1', value[1:-1])
+            values[key] = value
     return values
 
 
@@ -2162,8 +2206,8 @@ def _span_marks(text):
     if 'span-marks' in memo:
         return memo['span-marks']
     marks = memo['span-marks'] = set()
-    for attributes, rows in _tables(text)[0]:
-        starts = _group_starts(rows, _table_values(text, attributes))
+    for attributes, first, rows in _tables(text)[0]:
+        starts = _group_starts(rows, _table_values(text, attributes, first))
         above, index = [], 0
         for cells in rows:
             if isinstance(cells, int):

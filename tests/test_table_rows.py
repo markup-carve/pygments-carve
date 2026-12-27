@@ -125,7 +125,22 @@ def test_span_marks_that_merge_nothing(source):
     ('{body-rows="1,1" body-header-rows="1,0"}\n| a |\n| ^ |\n| ^ |\n', '^'),
     ('{body-rows="1,1" body-header-cols="1"}\n| a |\n| ^ |\n', '^'),
     ('- > {footer-rows=1}\n  > {.x}\n  > | a |\n  > | ^ |\n', ''),
+    ('{header-rows=0000000001}\n| a |\n| ^ |\n', ''),
+    ('{body-rows="1\\,1"}\n| a |\n| ^ |\n', ''),
     ('text\n{header-rows=1}\n| a |\n| ^ |\n', '^'),
+    ('text\n- {header-rows=2}\n  | a |\n  | ^ |\n  | ^ |\n', '^^'),
+    ('- first\n- {header-rows=0}\n  |= a |\n  | ^ |\n', '^'),
+    ('- first\n\n  {header-rows=1}\n  | a |\n  | ^ |\n', ''),
+    ('- first\n\n  {header-rows=1}\n| a |\n| ^ |\n', '^'),
+    ('> {header-rows=1}\n| a |\n| ^ |\n', '^'),
+    ('= H\n{header-rows=1}\n| a |\n| ^ |\n', ''),
+    ('= H\n  {header-rows=1}\n| a |\n| ^ |\n', '^'),
+    ('= H\n  {.x}\n{header-rows=1}\n| a |\n| ^ |\n', ''),
+    ('{header-rows=0}\n%% #region r\n|= a |\n| ^ |\n', '^'),
+    ('| a |\n%% #region r\n| ^ |\n', ''),
+    ('- {header-rows=1}\n%% #region r\n  | a |\n  | ^ |\n', '^'),
+    ('[a]: /url\n  {header-rows=1}\n| a |\n| ^ |\n', '^'),
+    ('[a]: /url\n{header-rows=1}\n| a |\n| ^ |\n', ''),
     ('{header-rows=1}\n| a |\n\n| b |\n| ^ |\n', '^'),
     ('{header-rows=1}\n- | a |\n  | ^ |\n', '^'),
     ('header-rows\n|= a |\n| ^ |\n', ''),
@@ -186,6 +201,11 @@ def test_a_pipe_between_backticks_in_a_row_attribute(before, tail):
     assert [value for token, value in tokens if token is Punctuation.Table] == ['|'] * 3
     attribute = tail.split(' %%')[0].strip()
     assert ''.join(value for token, value in tokens if token is Name.Attribute) == attribute
+
+
+@pytest.mark.parametrize('source', ['| `a ``b | {k="`p|q`"}\n', '| \\`a` | b |{k="`p|q`"}\n'])
+def test_a_code_span_that_ends_in_the_attributes_holds_the_closing_pipe(source):
+    assert not has(lex(source), Punctuation.Table)
 
 
 def test_cell_padding_is_read_once():
