@@ -191,6 +191,13 @@ def test_a_plus_attaches_to_any_fence_of_the_item(source):
     assert '*x*' in code(source)
 
 
-def test_a_blank_line_that_ends_a_quoted_fence_leaves_its_item_open():
-    tokens = lex('- a\n\n  > ```\n\n  ```\n*x*\n')
+@pytest.mark.parametrize('line', ['', '%% note'])
+def test_a_line_that_ends_a_quoted_fence_leaves_its_item_open(line):
+    tokens = lex(f'- a\n\n  > ```\n{line}\n  ```\n*x*\n')
     assert (Generic.Strong, 'x') in tokens
+
+
+def test_blank_lines_below_a_fence_keep_the_comment_that_ends_its_item():
+    source = '- a\n\n  ```\n  code\n\n%% note\n  ```\n*x*\n  ```\n*after*\n'
+    assert '*x*' in code(source)
+    assert (Generic.Strong, 'after') in lex(source)
