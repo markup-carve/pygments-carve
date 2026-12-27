@@ -384,7 +384,9 @@ def _block_end(text, at):
     ends = found.get('block')
     if ends is None:
         ends = set(_positions(text, 'paragraph', r'\n' + _PARAGRAPH_BREAK))
-        ends.update(m.start(1) for m in re.finditer(_ONE_LINE_BLOCK, text, re.M))
+        # Under an open paragraph a heading line is text and ends nothing.
+        ends.update(m.start(1) for m in re.finditer(_ONE_LINE_BLOCK, text, re.M)
+                    if m.group().lstrip(' \t')[0] not in '#=' or _open_paragraph(text, m.start()) is None)
         ends = found['block'] = sorted(ends)
     i = bisect.bisect_left(ends, at)
     return ends[i] if i < len(ends) else len(text)
@@ -476,7 +478,9 @@ def _past_markers(text, at, stop):
 #: own otherwise: a heading, a term, a definition, an attribute line, a comment.
 _ABSORBED = re.compile(
     _HEADING_MARK + r'[ \t]+[^ \t\n]|:: |\*?\[[^\]\n]+\]: |[-_]{3,}[ \t]*$|\{\$[^}\n]*\}[^\n]*?: '
-    r'|%%(?!%|[ \t]*#(?:region|endregion)\b)|(?:' + _ATTRS + '|' + _INCLUDE + r')[ \t]*$')
+    r'|%%(?!%|[ \t]*#(?:region|endregion)\b)|::[a-zA-Z](?:[\w-]*[a-zA-Z0-9])?\[[^\n]*\](?:' + _ATTRS + r')?[ \t]*$'
+    r'|(?:' + _ATTRS + '|' + _INCLUDE + r')[ \t]*$')
+_ATTRS_ALONE = re.compile(r'(?:' + _ATTRS_LINE + r')+[ \t]*$')
 
 
 _FRONT_MATTER = re.compile(r'\ufeff?---(?: ?[A-Za-z0-9]+)?[ \t]*\n(?:[^\n]*\n)*?---[ \t]*(?:\n|\Z)')
@@ -490,45 +494,85 @@ def _front_matter_end(text):
     return found['front']
 
 
-def _open_paragraph(text, line):
-    """``(depth, column)`` of the container whose paragraph is still open on
-    the line before ``line``, or None. Memoized per line, so a run of openers
-    down one paragraph stays linear."""
-    memo = _indexes(text).setdefault('open-paragraph', {})
-    path, at, result, start = [], line, None, _front_matter_end(text)
-    while True:
-        if at <= start:
-            break
-        stop = at - 1
-        at = text.rfind('\n', 0, stop) + 1
-        if at in memo:
-            result = (at, memo[at])
-            break
+#: The host line of a figure, with the caption line under it.
+_FIGURE_HOST = re.compile(r'(?:!\[[^\n]*\](?:\([^\n]*\)|\[[^\n]*\])|\$\$`[^\n]*`)(?:' + _ATTRS + r')*[ \t]*$')
+_CAPTION_START = re.compile(r'\^[ \t]+[^ \t\n]')
+_TYPED_START = re.compile(r'--- ?[A-Za-z0-9]+[ \t]*$')
+_TYPED_END = re.compile(r'^---[ \t]*$', re.M)
+
+
+def _line_states(text):
+    """``(open, labels)``, by the offset of a line: the ``(depth, column)`` of
+    the container whose paragraph is open above it, and the ``(depth, column)``
+    of the heading, term or caption above it that it may continue. One pass
+    over the document; a line that has neither is left out."""
+    memo = _indexes(text)
+    if 'line-states' in memo:
+        return memo['line-states']
+    memo['line-states'] = states = {}, {}
+    at, size = _front_matter_end(text), len(text)
+    value = label = None
+    host = fresh = False
+    while at < size:
+        if value is not None:
+            states[0][at] = value
+        if label is not None:
+            states[1][at] = label
+        stop = text.find('\n', at)
+        stop = size if stop < 0 else stop
         found, width, base, indent = _line_prefix(text, at, stop)
         body = at + width
-        if body == stop or text[body:stop].strip() == '':
-            result = (at, None)
-            break
-        columns = _content_columns(text, body, stop, at)
-        content = _past_markers(text, body, stop) if columns else body
-        absorbed = _ABSORBED.match(text, content, stop) is not None
-        if content == stop or (absorbed and columns) or (
-                not absorbed and _OWN_BLOCK.match(text, content, stop)) or (
-                text[content] == '+' and content in _tables(text)[1]):
-            result = (at, None)
-            break
-        if columns:
-            result = (at, (found, columns[-1]))
-            break
-        path.append((at, found, base, indent, absorbed))
-    value = None if result is None else result[1]
-    if result is not None:
-        memo[result[0]] = value
-    for at, found, base, indent, absorbed in reversed(path):
-        if (value is None and not absorbed) or (value is not None and found > value[0]):
-            value = (found, _owner_column(text, at, indent, found, base)[0])
-        memo[at] = value
-    return value
+        # `fresh`: under a blank line or an attribute line.
+        was_host, was_fresh, host, fresh = host, fresh, False, False
+        if text[body:stop].strip() == '':
+            value = label = None
+            fresh = True
+        elif was_fresh and _TYPED_START.match(text, at, stop):
+            closer = _TYPED_END.search(text, stop)
+            stop = closer.end() if closer else size
+            value = label = None
+        elif label is not None and _continues(text, body, stop, found, indent, label):
+            pass
+        else:
+            label = None
+            columns = _content_columns(text, body, stop, at)
+            content = _past_markers(text, body, stop) if columns else body
+            absorbed = _ABSORBED.match(text, content, stop) is not None
+            titled = _HEADING_START.match(text, content, stop) is not None
+            if content == stop or (absorbed and columns) or (
+                    not absorbed and _OWN_BLOCK.match(text, content, stop)) or (
+                    _REGION_LINE.match(text, content, stop)) or (
+                    text[content] == '+' and content in _tables(text)[1]):
+                value = None
+                if titled and columns:
+                    label = found, columns[-1]
+            elif columns:
+                value = found, columns[-1]
+            elif _CAPTION_START.match(text, content, stop) and (was_host or (value is None and not was_fresh)):
+                value, label = None, (found, indent)
+            elif value is None and absorbed:
+                fresh = _ATTRS_ALONE.match(text, content, stop) is not None
+                if titled:
+                    label = found, indent
+            elif value is None or found > value[0]:
+                host = value is None and _FIGURE_HOST.match(text, content, stop) is not None
+                value = found, _owner_column(text, at, indent, found, base)[0]
+        at = stop + 1
+    return states
+
+
+def _continues(text, body, stop, depth, column, label):
+    """Whether a line indented past its label's marker goes on with it: only a
+    block that interrupts a paragraph does not (C2-B-047)."""
+    return (depth == label[0] and column > label[1] and not text.startswith('%%', body)
+            and (_ATTRS_ALONE.match(text, body, stop) is not None
+                 or _OWN_BLOCK.match(text, body, stop) is None))
+
+
+def _open_paragraph(text, line):
+    """``(depth, column)`` of the container whose paragraph is still open on
+    the line before ``line``, or None."""
+    return _line_states(text)[0].get(line)
 
 
 _QUOTE_PREFIX = re.compile(r'[ \t]*(?:>[ \t]*)*')
@@ -710,6 +754,7 @@ def _fence_stops(char, width, column, depth):
 
 
 _REGION = (r'[ \t]*#(?:region[ \t]+[A-Za-z_][A-Za-z0-9_-]*|endregion(?:[ \t]+[A-Za-z_][A-Za-z0-9_-]*)?)[ \t]*$')
+_REGION_LINE = re.compile(r'%%(?!%)' + _REGION)
 #: A `+` line that attaches the line below it to an item (C2-B-244).
 _PLUS_ATTACHES = re.compile(r'\+[ \t]*\n(?:[ \t]*%%(?!%|' + _REGION + r')[^\n]*\n)*(?=[^ \t\n])(?!%%(?!%))', re.M)
 
@@ -869,9 +914,11 @@ class _ContainerFence(_Scan):
         return _fence_end(text, opened.end(), opened.group(5), column, item=opened.group(3) != ':')
 
 
-#: A list marker and the spaces after it; only a bullet takes a task state.
+#: A list marker and the spaces after it, with the task box one marker space on.
+_TASK_BOX = r'\[[ xX_>?/!-]\]'
 _LIST_MARKER = re.compile(
-    r'(?:[-*](?:' + _ATTRS + r')?( +\[[ xX_>?/!-]\])?|(?:' + _ORDERED + r'|\.)(?:' + _ATTRS + r')?) +')
+    r'(?:(?:[-*]|' + _ORDERED_ONE + '|' + _DOT + r')(?:' + _ATTRS + r')?(?: (' + _TASK_BOX + r'))?'
+    r'|' + _ORDERED_TWO + r'(?:' + _ATTRS + r')?(?:  (' + _TASK_BOX + r'))?) +')
 _HOST_MARKER = re.compile(r'\[\^[^\]\n]+\]: +|: +')
 
 
@@ -924,7 +971,7 @@ def _content_columns(text, at, stop, line):
         found = _LIST_MARKER.match(text, at, stop)
         if found is None:
             break
-        columns.append(_column(text, line, found.end(1) - 3 if found.group(1) else found.end()))
+        columns.append(_column(text, line, found.start(found.lastindex) if found.lastindex else found.end()))
         at = found.end()
     found = _HOST_MARKER.match(text, at, stop)
     if found:
@@ -1059,8 +1106,8 @@ class _CommentFenceScan(_ScanMatcher):
             last = None
             for last in _LIST_MARKER.finditer(opened.group(3)):
                 pass
-            if last and last.group(1) and not opened.group(3)[last.end():].strip():
-                column = _column(text, line, opened.start(3) + last.end(1) - 3)
+            if last and last.lastindex and not opened.group(3)[last.end():].strip():
+                column = _column(text, line, opened.start(3) + last.start(last.lastindex))
         closer = _comment_closer(depth, len(opened.group(5)))
         at = opened.end()
         if not opened.group(7):
@@ -1313,6 +1360,24 @@ class _FreshMatcher(_AttrsRunMatcher):
     def match(self, text, pos=0):
         found = self.full(text, pos)
         return found if found and _open_paragraph(text, pos) is None else None
+
+
+class _LabelLine(_AttrsRun):
+    """A rule for a line that goes on with the heading or term above it."""
+
+    def matcher(self, flags):
+        return _LabelLineMatcher(self.pattern, flags)
+
+
+class _LabelLineMatcher(_AttrsRunMatcher):
+
+    def match(self, text, pos=0):
+        found = self.full(text, pos)
+        label = _line_states(text)[1].get(pos) if found else None
+        if label is None:
+            return None
+        depth, width, _, column = _line_prefix(text, pos, found.end())
+        return found if _continues(text, pos + width, found.end(), depth, column, label) else None
 
 
 class _SpanAttrs(_AttrsRun):

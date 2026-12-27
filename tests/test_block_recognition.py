@@ -100,3 +100,53 @@ def test_a_term_continues_only_on_indented_lines():
 @pytest.mark.parametrize('source', ['text\n{close}\n', 'text\n  {.x}\n'])
 def test_attribute_line_in_a_paragraph_is_text(source):
     assert Name.Attribute not in [token for token, _ in lex(source)]
+
+
+INCLUDE = '{{ a.crv }}\n'
+
+
+@pytest.mark.parametrize('above', [
+    '%% #region r\n',
+    '::x[label]\n',
+    '::toc[]{.x}\n',
+    '= Heading\n  continuation\n',
+    ':: term\n  # more\n',
+    'text\n\n---yaml\na: b\n---\n',
+    '![a](b)\n^ caption\n',
+    '| a |\n^ caption\n  more\n',
+    '1. [x] # H\n',
+    'A.  [x] # H\n',
+])
+def test_an_include_under_a_finished_block(above):
+    assert (Name.Namespace, 'a.crv') in lex(above + INCLUDE)
+
+
+@pytest.mark.parametrize('above', [
+    'text\n^ no caption\n',
+    'text\n::x[label]\n',
+    '= Heading\n more\ntext\n',
+    '-  [x] # H\n',
+    '1.  [x] # H\n',
+])
+def test_an_include_under_a_paragraph_is_text(above):
+    assert not any(token is Name.Namespace for token, _ in lex(above + INCLUDE))
+
+
+@pytest.mark.parametrize('marker', ['=', '#'])
+def test_a_span_runs_across_a_heading_shaped_paragraph_line(marker):
+    tokens = lex(f'text\n{marker} *one\nnext* text\n')
+    assert [value for token, value in tokens if token is Generic.Strong] == ['one', '\n', 'next']
+
+
+@pytest.mark.parametrize('line', ['= x', '# x', '- x', '[a]: /u', '^ x', ':: x', '::x[y]', '{.x}'])
+def test_a_term_continues_on_any_deeper_line(line):
+    tokens = lex(f':: term\n  {line}\n: description\n')
+    assert (Generic.Subheading, '  ' + line) in tokens
+    assert (Punctuation, ':') in tokens
+
+
+@pytest.mark.parametrize('source', [
+    ':: term\n= x\n', '  :: term\n  = x\n', ':: term\n  | x |\n', ':: term\n  ***\n',
+])
+def test_a_term_ends_at_another_block(source):
+    assert not any(token is Generic.Subheading for token, _ in lex(source))

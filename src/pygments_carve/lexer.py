@@ -202,7 +202,7 @@ inline.insert(7, (SNIPPET_USE + r'((?:' + old._SPAN_ATTRS + r')*)',
                   bygroups(Punctuation, Text, Name.Variable, Text, Punctuation, Text)))
 
 # A term continues on the indented lines below it (C2-B-047).
-rules['termtail'].insert(-1, (r'^[ \t]+[^ \t\n][^\n]*', Generic.Subheading))
+rules['termtail'].insert(0, (old._LabelLine(r'^[ \t]+[^ \t\n][^\n]*'), Generic.Subheading))
 
 # Subsequent caret lines are text of the first caption, not fresh captions.
 rules['caption'][0] = changed(
@@ -261,7 +261,7 @@ block.insert(task, (
               r'|(' + old._ORDERED_TWO + r'(?:' + old._ATTRS + r')?)(  ))'
               r'(\[[ xX_>?/!-]\])(?= +[ \t]*[^ \t\n])' + old._TASK_TAIL),
     bygroups(Text, Number.Integer, Text, Number.Integer, Text, Name.Constant, Text,
-             using(this, state='nested'))))
+             old.using(old.this, state='nested'))))
 
 # Every `|=` cell prefix in a row is a header cell mark (C2-B-171).
 table.insert(0, (HEADER_MARK, Operator.Table.Header))
