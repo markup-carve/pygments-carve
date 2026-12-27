@@ -36,7 +36,7 @@ def scoped(source):
     ('U-103', 'a. one\nb. two\n', Number.Integer, None),
     ('U-104', '::: > "T"\nquoted\n:::\n', Operator, None),
     ('U-105', '```=html "T"\n<b>x</b>\n```\n', Keyword.Type, Literal.String.Backtick),
-    ('U-106', ':: term\nmore term text\n: first description\n', Generic.Subheading, None),
+    ('U-106', ':: term\n  more term text\n: first description\n', Generic.Subheading, None),
     ('U-107', '| a | b |\n^ first\n^ second\n', Generic.Subheading.Caption, None),
     ('U-289', '{{ a.crv @shift:1 }}\n', Name.Namespace, None),
     ('CC-112', 'a\n%% #region x\nb', Comment.Special, None),

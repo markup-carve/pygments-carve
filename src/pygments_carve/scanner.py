@@ -197,12 +197,25 @@ _FENCE_TAIL = r'((?:[^\n]*\n)*?)([ \t]*)(\3\4*)([ \t]*)'
 _OPEN_FENCE_TAIL = r'([\s\S]*)()()()'
 
 
-#: An ordered marker and its delimiter. The value is a number, a letter, or a
-#: roman run in ONE case (`Vim.` is prose). A letter or roman value with `.`
-#: needs two spaces after it and any glued attributes, so `J. R. R. Tolkien`
-#: stays prose (carve#4811).
-_ORDERED = (r'(?:\d+[.)]|(?:[A-Za-z]|[ivxlcdm]+|[IVXLCDM]+)'
-            r'(?:\)|\.(?=(?:' + _ATTRS + r')?  )))')
+#: A heading's marker.
+_HEADING_MARK = r'(?:#{1,6}|={1,6})'
+
+
+def _letters(cls, case):
+    """One letter, or a well-formed roman numeral of at most nine (C2-B-037)."""
+    roman = (r'(?=[ivxlcdm]{1,9}[.)])m{0,3}(?:c[dm]|d?c{0,3})(?:x[lc]|l?x{0,3})(?:i[vx]|v?i{0,3})')
+    return r'(?:' + cls + '|' + case(roman) + r')'
+
+
+#: An ordered marker and its delimiter, by the spaces it needs after it and any
+#: glued attributes. An uppercase one with `.` needs two, so `A. Smith` is prose.
+_ORDERED_ONE = (r'(?:\d{1,9}[.)]|' + _letters('[a-z]', str) + r'(?:\)|\.(?=(?:' + _ATTRS + r')? ))'
+                r'|' + _letters('[A-Z]', str.upper) + r'\))')
+_ORDERED_TWO = _letters('[A-Z]', str.upper) + r'\.(?=(?:' + _ATTRS + r')?  )'
+_ORDERED = r'(?:' + _ORDERED_ONE + '|' + _ORDERED_TWO + r')'
+
+#: The bare ordered marker. Before another dot it is prose: `. . .`.
+_DOT = r'\.(?!(?:' + _ATTRS + r')? +\. )'
 
 #: A run of block markers a line may carry before its content: bullets, ordered
 #: markers and quote markers, in any nesting. A definition written after one is
@@ -214,7 +227,7 @@ _MARKER_RUN = (
 
 #: A line that opens some other block, which ends a definition list.
 _OTHER_OPENER = (
-    r'(?:#{1,6}[ \t]|`{3,}|~{3,}|:{3,}|>|\^[ \t]|\||%%|\*\[|\[[^\]\n]*\]:'
+    r'(?:' + _HEADING_MARK + r'[ \t]|`{3,}|~{3,}|:{3,}|>|\^[ \t]|\||%%|\*\[|\[[^\]\n]*\]:'
     r'|(?:[-*]|' + _ORDERED + r'|\.)(?:' + _ATTRS + r')? )'
 )
 
@@ -244,22 +257,33 @@ _PARAGRAPH_BREAK = r'(?=[ \t]*(?:\n|\Z)|[ \t]*' + _INTERRUPTER + r')'
 
 
 
-#: Where a top-level paragraph starts: a line with content at the start of the
-#: document or after a blank line. Narrower than the engine, which also opens
-#: one after a heading or a closed block, because a regex cannot see what the
-#: line above was; a line it misses keeps the old reading, block rules first.
-#: An image or display-math line with a caption under it is not one: that
-#: paragraph is the caption's host, and the engine renders a figure.
-_PARAGRAPH_START = (r'(?:\A|(?<=\n\n))(?=[^ \t\n])'
+#: Where a top-level paragraph starts: a line with content that continues no
+#: paragraph (`_Fresh`). An image or display-math line with a caption under it
+#: is not one: that paragraph is the caption's host, and the engine renders a
+#: figure.
+_PARAGRAPH_START = (r'^(?=[^ \t\n])'
                     r'(?!(?:!\[|\$\$`)[^\n]*\n[ \t]*\^[ \t])')
+
+#: The reserved include directive `{{ path #section @key:value }}` (C2-B-201 to
+#: C2-B-206), alone on its line: the core leaves it literal, and a processor
+#: expands it where a host supplies a resolver. A line that misses the shape is
+#: text. Each part starts with its own character, so one text has one reading.
+_INCLUDE_VALUE = r'(?:"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'|[^@}\s"\'][^@}\s]*)'
+_INCLUDE_OPTIONS = r'(?: *@[A-Za-z_][A-Za-z0-9_-]*(?::' + _INCLUDE_VALUE + r')?)*'
+_INCLUDE = (r'(\{\{)( +)("(?:\\.|[^"\\\n])+"|\u201c[^\u201d\n]+\u201d|[^ #@}"\u201c\n]+)'
+            r'(' + _INCLUDE_OPTIONS + r'(?: *#[A-Za-z0-9_][A-Za-z0-9_-]*' + _INCLUDE_OPTIONS + r')?)'
+            r'( +)(\}\})(?=[ \t]*$)')
 
 #: A block a container's marker line may hold after the marker: `> - item`,
 #: `- # H`, `: - item`. The rest of the line is then lexed as a block of its own.
 _NESTED = (
-    r'(?:#{1,6}[ \t]|>(?=[ \t]|$)|`{3,}|~{3,}|:{3,}|\|(?=' + _ROW_END + r')'
-    r'|\+(?=[ \t]*$)|(?:[-*]|' + _ORDERED + r'|\.)(?:' + _ATTRS + r')?(?= +[ \t]*[^ \t\n]))'
+    r'(?:' + _HEADING_MARK + r'[ \t]|>(?=[ \t]|$)|`{3,}|~{3,}|:{3,}|\|(?=' + _ROW_END + r')'
+    r'|(?:' + _INCLUDE.replace('(', '(?:').replace('(?:?', '(?') + r')'
+    r'|\+(?=[ \t]*$)|(?:[-*]|' + _ORDERED + '|' + _DOT + r')(?:' + _ATTRS + r')?(?= +[ \t]*[^ \t\n]))'
 )
 _NESTED_TAIL = r'(?:([ \t]+)(?=' + _NESTED + r')([^\n]*))?'
+#: The same behind a task box, where a fence body is not read.
+_TASK_TAIL = r'(?:([ \t]+)(?!`{3})(?=' + _NESTED + r')([^\n]*))?'
 
 
 #: Unicode `White_Space`, which ends a link destination. Python's `\s` also
@@ -348,7 +372,7 @@ def _paragraph_end(text, at):
 
 #: A line that is a block of its own and ends with its line: a span opened on
 #: it cannot run onto the next line, though that line continues no paragraph.
-_ONE_LINE_BLOCK = (r'^[ \t]*(?:#{1,6}[ \t]|>|\^[ \t]|\||::|%%|\[\^?[^\]\n]*\]:|\*\[)'
+_ONE_LINE_BLOCK = (r'^[ \t]*(?:' + _HEADING_MARK + r'[ \t]|>|\^[ \t]|\||::|%%|\[\^?[^\]\n]*\]:|\*\[)'
                    r'[^\n]*(\n)')
 
 
@@ -360,7 +384,9 @@ def _block_end(text, at):
     ends = found.get('block')
     if ends is None:
         ends = set(_positions(text, 'paragraph', r'\n' + _PARAGRAPH_BREAK))
-        ends.update(m.start(1) for m in re.finditer(_ONE_LINE_BLOCK, text, re.M))
+        # Under an open paragraph a heading line is text and ends nothing.
+        ends.update(m.start(1) for m in re.finditer(_ONE_LINE_BLOCK, text, re.M)
+                    if m.group().lstrip(' \t')[0] not in '#=' or _open_paragraph(text, m.start()) is None)
         ends = found['block'] = sorted(ends)
     i = bisect.bisect_left(ends, at)
     return ends[i] if i < len(ends) else len(text)
@@ -448,42 +474,111 @@ def _past_markers(text, at, stop):
     return at
 
 
-def _open_paragraph(text, line):
-    """``(depth, column)`` of the container whose paragraph is still open on
-    the line before ``line``, or None. Memoized per line, so a run of openers
-    down one paragraph stays linear."""
-    memo = _indexes(text).setdefault('open-paragraph', {})
-    path, at, result = [], line, None
-    while True:
-        if at == 0:
-            break
-        stop = at - 1
-        at = text.rfind('\n', 0, stop) + 1
-        if at in memo:
-            result = (at, memo[at])
-            break
+#: A line that is text while a paragraph is open above it, and a block of its
+#: own otherwise: a heading, a term, a definition, an attribute line, a comment.
+_ABSORBED = re.compile(
+    _HEADING_MARK + r'[ \t]+[^ \t\n]|:: |\*?\[[^\]\n]+\]: |[-_]{3,}[ \t]*$|\{\$[^}\n]*\}[^\n]*?: '
+    r'|%%(?!%|[ \t]*#(?:region|endregion)\b)|::[a-zA-Z](?:[\w-]*[a-zA-Z0-9])?\[[^\n]*\](?:' + _ATTRS + r')?[ \t]*$'
+    r'|(?:' + _ATTRS + '|' + _INCLUDE + r')[ \t]*$')
+_ATTRS_ALONE = re.compile(r'(?:' + _ATTRS_LINE + r')+[ \t]*$')
+
+
+_FRONT_MATTER = re.compile(r'\ufeff?---(?: ?[A-Za-z0-9]+)?[ \t]*\n(?:[^\n]*\n)*?---[ \t]*(?:\n|\Z)')
+
+
+def _front_matter_end(text):
+    found = _indexes(text)
+    if 'front' not in found:
+        front = _FRONT_MATTER.match(text)
+        found['front'] = front.end() if front else 0
+    return found['front']
+
+
+#: The host line of a figure, with the caption line under it.
+_FIGURE_HOST = re.compile(r'(?:!\[[^\n]*\](?:\([^\n]*\)|\[[^\n]*\])|\$\$`[^\n]*`)(?:' + _ATTRS + r')?[ \t]*$')
+_CAPTION_START = re.compile(r'\^[ \t]+[^ \t\n]')
+_TYPED_START = re.compile(r'--- ?[A-Za-z0-9]+[ \t]*$')
+_TYPED_END = re.compile(r'^---[ \t]*$', re.M)
+
+
+def _line_states(text):
+    """``(open, labels)``, by the offset of a line: the ``(depth, column)`` of
+    the container whose paragraph is open above it, and the ``(depth, column)``
+    of the heading, term or caption above it that it may continue. One pass
+    over the document; a line that has neither is left out."""
+    memo = _indexes(text)
+    if 'line-states' in memo:
+        return memo['line-states']
+    memo['line-states'] = states = {}, {}
+    at, size = _front_matter_end(text), len(text)
+    value = label = described = None
+    host = fresh = False
+    while at < size:
+        if value is not None:
+            states[0][at] = value
+        if label is not None:
+            states[1][at] = label
+        stop = text.find('\n', at)
+        stop = size if stop < 0 else stop
         found, width, base, indent = _line_prefix(text, at, stop)
         body = at + width
-        if body == stop or text[body:stop].strip() == '':
-            result = (at, None)
-            break
-        columns = _content_columns(text, body, stop, at)
-        content = _past_markers(text, body, stop) if columns else body
-        if content == stop or _OWN_BLOCK.match(text, content, stop) or _HEADING_START.match(text, content, stop):
-            result = (at, None)
-            break
-        if columns:
-            result = (at, (found, columns[-1]))
-            break
-        path.append((at, found, base, indent, stop))
-    value = None if result is None else result[1]
-    if result is not None:
-        memo[result[0]] = value
-    for at, found, base, indent, stop in reversed(path):
-        if value is None or found > value[0]:
-            value = (found, _owner_column(text, at, indent, found, base)[0])
-        memo[at] = value
-    return value
+        # `fresh`: under a blank line or an attribute line.
+        was_host, was_fresh, host, fresh = host, fresh, False, False
+        if text[body:stop].strip() == '':
+            value = label = None
+            fresh = True
+        elif was_fresh and _TYPED_START.match(text, at, stop):
+            closer = _TYPED_END.search(text, stop)
+            stop = closer.end() if closer else size
+            value = label = None
+        elif label is not None and _continues(text, body, stop, found, indent, label):
+            pass
+        else:
+            label = None
+            columns = _content_columns(text, body, stop, at)
+            content = _past_markers(text, body, stop) if columns else body
+            absorbed = _ABSORBED.match(text, content, stop) is not None
+            titled = _HEADING_START.match(text, content, stop) is not None
+            if content == stop or (absorbed and columns) or (
+                    not absorbed and _OWN_BLOCK.match(text, content, stop)) or (
+                    _REGION_LINE.match(text, content, stop)) or (
+                    text[content] == '+' and content in _tables(text)[1]):
+                value = None
+                if titled and columns:
+                    label = found, columns[-1]
+            elif columns:
+                value = found, columns[-1]
+                marker = body + len(text[body:content].rstrip()) - 1
+                described = _column(text, at, marker) if text[marker] == ':' and text[marker - 1] != ']' else None
+            elif described is not None and value and found == value[0] and indent <= described and (
+                    titled and text.startswith('::', content) and text[content + 2:stop].strip()):
+                # The next term of the list ends the description above it.
+                value, label = None, (found, indent)
+            elif _CAPTION_START.match(text, content, stop) and (was_host or (value is None and not was_fresh)):
+                value, label = None, (found, indent)
+            elif value is None and absorbed:
+                fresh = _ATTRS_ALONE.match(text, content, stop) is not None
+                if titled:
+                    label = found, indent
+            elif value is None or found > value[0]:
+                host = value is None and _FIGURE_HOST.match(text, content, stop) is not None
+                value, described = (found, _owner_column(text, at, indent, found, base)[0]), None
+        at = stop + 1
+    return states
+
+
+def _continues(text, body, stop, depth, column, label):
+    """Whether a line indented past its label's marker goes on with it: only a
+    block that interrupts a paragraph does not (C2-B-047)."""
+    return (depth == label[0] and column > label[1] and not text.startswith('%%', body)
+            and (_ATTRS_ALONE.match(text, body, stop) is not None
+                 or _OWN_BLOCK.match(text, body, stop) is None))
+
+
+def _open_paragraph(text, line):
+    """``(depth, column)`` of the container whose paragraph is still open on
+    the line before ``line``, or None."""
+    return _line_states(text)[0].get(line)
 
 
 _QUOTE_PREFIX = re.compile(r'[ \t]*(?:>[ \t]*)*')
@@ -665,6 +760,7 @@ def _fence_stops(char, width, column, depth):
 
 
 _REGION = (r'[ \t]*#(?:region[ \t]+[A-Za-z_][A-Za-z0-9_-]*|endregion(?:[ \t]+[A-Za-z_][A-Za-z0-9_-]*)?)[ \t]*$')
+_REGION_LINE = re.compile(r'%%(?!%)' + _REGION)
 #: A `+` line that attaches the line below it to an item (C2-B-244).
 _PLUS_ATTACHES = re.compile(r'\+[ \t]*\n(?:[ \t]*%%(?!%|' + _REGION + r')[^\n]*\n)*(?=[^ \t\n])(?!%%(?!%))', re.M)
 
@@ -824,9 +920,11 @@ class _ContainerFence(_Scan):
         return _fence_end(text, opened.end(), opened.group(5), column, item=opened.group(3) != ':')
 
 
-#: A list marker and the spaces after it; only a bullet takes a task state.
+#: A list marker and the spaces after it, with the task box one marker space on.
+_TASK_BOX = r'\[[ xX_>?/!-]\]'
 _LIST_MARKER = re.compile(
-    r'(?:[-*](?:' + _ATTRS + r')?( +\[[ xX_>?/!-]\])?|(?:' + _ORDERED + r'|\.)(?:' + _ATTRS + r')?) +')
+    r'(?:(?:[-*]|' + _ORDERED_ONE + '|' + _DOT + r')(?:' + _ATTRS + r')?(?: (' + _TASK_BOX + r'))?'
+    r'|' + _ORDERED_TWO + r'(?:' + _ATTRS + r')?(?:  (' + _TASK_BOX + r'))?) +')
 _HOST_MARKER = re.compile(r'\[\^[^\]\n]+\]: +|: +')
 
 
@@ -879,7 +977,7 @@ def _content_columns(text, at, stop, line):
         found = _LIST_MARKER.match(text, at, stop)
         if found is None:
             break
-        columns.append(_column(text, line, found.end(1) - 3 if found.group(1) else found.end()))
+        columns.append(_column(text, line, found.start(found.lastindex) if found.lastindex else found.end()))
         at = found.end()
     found = _HOST_MARKER.match(text, at, stop)
     if found:
@@ -1014,8 +1112,8 @@ class _CommentFenceScan(_ScanMatcher):
             last = None
             for last in _LIST_MARKER.finditer(opened.group(3)):
                 pass
-            if last and last.group(1) and not opened.group(3)[last.end():].strip():
-                column = _column(text, line, opened.start(3) + last.end(1) - 3)
+            if last and last.lastindex and not opened.group(3)[last.end():].strip():
+                column = _column(text, line, opened.start(3) + last.start(last.lastindex))
         closer = _comment_closer(depth, len(opened.group(5)))
         at = opened.end()
         if not opened.group(7):
@@ -1214,7 +1312,7 @@ def _marker_attrs(text, index):
     start = text.rfind('\n', 0, index) + 1
     prefix = _PREFIX_MARKERS.match(text, start)
     if prefix.end() == index:
-        return _MARKER_ATTRS_LINE.match(text, index) is not None
+        return prefix.group().strip() != '' and _MARKER_ATTRS_LINE.match(text, index) is not None
     glued = _GLUED_MARKER.match(text, prefix.end())
     return (glued is not None and glued.end() == index
             and _MARKER_ATTRS_RUN.match(text, index) is not None)
@@ -1254,6 +1352,38 @@ class _AttrsRunMatcher:
         if pos and text[above] == '{' and _MARKER_ATTRS_LINE.fullmatch(text, above, pos):
             return None
         return self.full(text, pos)
+
+
+class _Fresh(_AttrsRun):
+    """A rule for a line that no open paragraph above it absorbs."""
+
+    def matcher(self, flags):
+        return _FreshMatcher(self.pattern, flags)
+
+
+class _FreshMatcher(_AttrsRunMatcher):
+
+    def match(self, text, pos=0):
+        found = self.full(text, pos)
+        return found if found and _open_paragraph(text, pos) is None else None
+
+
+class _LabelLine(_AttrsRun):
+    """A rule for a line that goes on with the heading or term above it."""
+
+    def matcher(self, flags):
+        return _LabelLineMatcher(self.pattern, flags)
+
+
+class _LabelLineMatcher(_AttrsRunMatcher):
+
+    def match(self, text, pos=0):
+        found = self.full(text, pos)
+        label = _line_states(text)[1].get(pos) if found else None
+        if label is None:
+            return None
+        depth, width, _, column = _line_prefix(text, pos, found.end())
+        return found if _continues(text, pos + width, found.end(), depth, column, label) else None
 
 
 class _SpanAttrs(_AttrsRun):
@@ -1769,7 +1899,7 @@ _BLOCK_OPENER = re.compile(
     r'(?:(?P<item>(?:[-*](?:' + _ATTRS + r')?[ \t]+(?:\[[ xX_>?/!-]\][ \t]+)?'
     r'|(?:' + _ORDERED + r'|\.)(?:' + _ATTRS + r')?[ \t]+))'
     r'|(?P<quote>>(?:[ \t]|$))|(?P<holder>(?::(?!:)|\[\^[^\]\n]+\]:)[ \t]+))')
-_BLOCK_LINE = re.compile(r'(?:`{3,}|~{3,}|:{3,}|#{1,6}(?:[ \t]|$)|\|)')
+_BLOCK_LINE = re.compile(r'(?:`{3,}|~{3,}|:{3,}|' + _HEADING_MARK + r'(?:[ \t]|$)|\|)')
 
 
 def _columns(text, start=0, col=0):
@@ -2113,7 +2243,7 @@ def _escaped(text, at):
 
 _QUOTE_PREFIX = re.compile(r'[ \t]*((?:>[ \t]*)*)')
 #: A one-line block that holds inline text: a heading or a definition term.
-_HEADING_START = re.compile(r'#{1,6}[ \t]+[^ \t\n]|::[ \t]')
+_HEADING_START = re.compile(_HEADING_MARK + r'[ \t]+[^ \t\n]|::[ \t]')
 _ITEM_START = re.compile(r'(?:[-*.]|' + _ORDERED + r')[ \t]|\[\^[^\]\n]+\]: ')
 #: A line that is a block of its own, or a fence line: a break, a div fence, an
 #: attribute line, a table row, or a code or comment fence.
@@ -2609,11 +2739,10 @@ class _BaseCarveLexer(RegexLexer, metaclass=_ScanMeta):
              bygroups(Text, Punctuation, Text, using(this, state='nested')), 'quoteline'),
 
             # Task items before plain bullets, so the state marker is its own
-            # token. Only a bullet takes one, and only the `task_state` set.
+            # token. The box stands exactly one space past the marker.
             (r'^(' + _MARGIN + r')((?:[-*] +)*[-*](?:' + _ATTRS + r')?)'
-             r'( +)(\[[ xX_>?/!-]\])(?= +[ \t]*[^ \t\n])'
-             r'(?:( +)(\+)(?=[ \t]*$))?',
-             bygroups(Text, Punctuation, Text, Name.Constant, Text, Operator)),
+             r'( )(\[[ xX_>?/!-]\])(?= +[ \t]*[^ \t\n])' + _TASK_TAIL,
+             bygroups(Text, Punctuation, Text, Name.Constant, Text, using(this, state='nested'))),
 
             (r'^(' + _MARGIN + r')((?:[-*] +)*[-*](?:' + _ATTRS + r')?)( +)(\+)([ \t]*)$',
              bygroups(Text, Punctuation, Text, Operator, Text)),
@@ -2636,7 +2765,7 @@ class _BaseCarveLexer(RegexLexer, metaclass=_ScanMeta):
             (r'^(' + _MARGIN + r')(' + _ORDERED + r'(?:' + _ATTRS + r')?)(?= +[ \t]*[^ \t\n])'
              + _NESTED_TAIL,
              bygroups(Text, Number.Integer, Text, using(this, state='nested'))),
-            (r'^(' + _MARGIN + r')(\.(?:' + _ATTRS + r')?)(?= +[ \t]*[^ \t\n])' + _NESTED_TAIL,
+            (r'^(' + _MARGIN + r')(' + _DOT + r'(?:' + _ATTRS + r')?)(?= +[ \t]*[^ \t\n])' + _NESTED_TAIL,
              bygroups(Text, Number.Integer, Text, using(this, state='nested'))),
 
             # Tables. The header marker, the alignment run and the separator row
@@ -2657,7 +2786,7 @@ class _BaseCarveLexer(RegexLexer, metaclass=_ScanMeta):
             # A paragraph. Its later lines are not tried as list items or
             # captions, which do not interrupt one: the engine renders `para`,
             # `- x`, `1. y` and `^ z` on consecutive lines as one paragraph.
-            (_PARAGRAPH_START, _silent, 'paragraph'),
+            (_Fresh(_PARAGRAPH_START), _silent, 'paragraph'),
 
             include('inline'),
         ],
@@ -2918,33 +3047,6 @@ class _BaseCarveLexer(RegexLexer, metaclass=_ScanMeta):
              bygroups(Operator, Punctuation, String.Other, Punctuation)),
             (_Code(r'(?<!`)(`+)(?!`)', r'([^\n]*?)(\1)'), bygroups(Punctuation, String.Backtick, Punctuation)),
 
-            # The reserved include directive `{{ path #section @key:value }}`
-            # (PART 9 section 19, grammar.ebnf `include_directive`). The core
-            # leaves it literal; a processor expands it only when a host
-            # supplies a resolver.
-            #
-            # One directive rule, because its own selector is spelled with constructs
-            # this lexer already knows: `#section` is the tag rule below and an
-            # option slot is the mention rule, so without this `#intro` came out
-            # coloured as a hashtag inside a path. After the verbatim family, so
-            # a directive in a code span stays literal; before every other brace
-            # rule, none of which can spell `{{`.
-            # The selector names an EXPLICIT id, so its first character may be
-            # an ASCII digit (`id_attribute` -> `explicit_identifier`), and the
-            # whitespace run before a part is OPTIONAL in every position: the
-            # path stops at `#` and `@` on its own, so `{{ c.crv#intro }}` and
-            # `{{ c.crv@shift:1 }}` are well formed.
-            #
-            # The tail is spelled so that one text has ONE reading: the part
-            # glued to the path starts with `#` or `@` (or follows a quoted
-            # path), and every later part is behind a required run. With the
-            # run optional, `(?:[ \t]*[^\s}]+)*` split a word 2^n ways, and
-            # `{{ chapter-one.crv#introduction` with no closer took 166s.
-            (_Scan(r'(\{\{)([ \t]+)((?:"(?:\\.|[^"\\])*"|[^#@}\s"][^#@}\s]*))',
-                   r'((?:(?<=")[^\s}]+|[#@][^\s}]*)?(?:[ \t]+[^\s}]+)*)([ \t]+)(\}\})',
-                   r'\}\}', stop=True),
-             bygroups(Punctuation, Text, Name.Namespace, using(this, state='includeparts'), Text, Punctuation)),
-
             # CriticMarkup substitution and comment, before the forced family:
             # `{~old~>new~}` also matches the forced-strike shape.
             (_Scan(r'(\{~)' + _WHOLE, r'([\s\S]*?)(~>)([\s\S]*?)(~\})', (r'~>', r'~\}'), masked='critic', reach='block'),
@@ -3113,7 +3215,7 @@ class _BaseCarveLexer(RegexLexer, metaclass=_ScanMeta):
         'includeparts': [
             (r'[ \t]+', Text),
             (r'#[A-Za-z0-9_][A-Za-z0-9_-]*', Name.Label),
-            (r'(@[A-Za-z_][A-Za-z0-9_-]*)(:)([^\s}]+)',
+            (r'(@[A-Za-z_][A-Za-z0-9_-]*)(:)(' + _INCLUDE_VALUE + r')',
              bygroups(Name.Variable, Punctuation, Literal)),
             (r'[^\s}]+', Text),
         ],

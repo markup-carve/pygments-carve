@@ -152,6 +152,8 @@ block[attribute_at:attribute_at] = [
     (r'^' + old._MARGIN + old._ATTRS + r'[ \t]*(?=\n' + BLOCK_USE + r')', Text),
     (r'^(' + old._MARGIN + r')' + SNIPPET_USE + r'(?=[ \t]*(?:\n|\Z))',
      bygroups(Text, Punctuation, Text, Name.Variable, Text, Punctuation)),
+    (old._Fresh(r'^(' + old._MARGIN + r')' + old._INCLUDE),
+     bygroups(Text, Punctuation, Text, Name.Namespace, using(this, state='includeparts'), Text, Punctuation)),
     (DEFINITION, bygroups(Text, Punctuation, Name.Variable, Text, Name.Attribute, Punctuation,
                           Name.Attribute, Punctuation, old.using(old.this, state='inline'))),
 ]
@@ -171,13 +173,9 @@ removed_block = {14, 15, 21, 22, 25, 26, 28}
 for index in sorted(removed_block, reverse=True):
     block.remove(old._BaseCarveLexer.tokens['block'][index])
 
-ordered2 = (r'(?:\d{1,9}[.)]|(?:[A-Za-z]|[ivxlcdm]+|[IVXLCDM]+)'
-            r'(?:\)|\.(?=(?:' + old._ATTRS + r')? )))')
 for index in (23, 24, 27, 29, 30):
     rule = old._BaseCarveLexer.tokens['block'][index]
-    if rule in block:
-        pattern = code_only(rule[0]).replace(old._ORDERED, ordered2)
-        block[block.index(rule)] = changed(rule, pattern)
+    block[block.index(rule)] = changed(rule, code_only(rule[0]))
 
 # Only fences, rows, star breaks, valid region lines and blank lines interrupt
 # a plain paragraph. Heading, quote and attribute lines are lazy text.
@@ -192,21 +190,19 @@ for index in (1, 4, 5, 6):
     table.remove(old._BaseCarveLexer.tokens['tablerow'][index])
 
 inline = rules['inlinecontent']
-for index in (8, 35, 36, 39, 40, 41):
+for index in (7, 34, 35, 38, 39, 40):
     inline.remove(old._BaseCarveLexer.tokens['inlinecontent'][index])
 
 rules['nested'].pop(0)
 # A definition sits outside every container, so after a marker it is prose.
 rules['nested'].insert(0, (r'\A(?=' + DEFINITION[1:] + r')', old._silent, 'paragraph'))
 
-# Before the include directive, which would read `$name` as a path. Glued
-# attribute blocks are text: a use carries none.
-directive = next(n for n, rule in enumerate(inline) if r'(\{\{)([ \t]+)' in getattr(rule[0], 'pattern', ''))
-inline.insert(directive, (SNIPPET_USE + r'((?:' + old._SPAN_ATTRS + r')*)',
-                          bygroups(Punctuation, Text, Name.Variable, Text, Punctuation, Text)))
+# After the code spans. Glued attribute blocks are text: a use carries none.
+inline.insert(7, (SNIPPET_USE + r'((?:' + old._SPAN_ATTRS + r')*)',
+                  bygroups(Punctuation, Text, Name.Variable, Text, Punctuation, Text)))
 
-# A term accepts plain following lines until its description or a blank line.
-rules['termtail'].insert(-1, (r'^[^\n]+', Generic.Subheading))
+# A term continues on the indented lines below it (C2-B-047).
+rules['termtail'].insert(0, (old._LabelLine(r'^[ \t]+[^ \t\n][^\n]*'), Generic.Subheading))
 
 # Subsequent caret lines are text of the first caption, not fresh captions.
 rules['caption'][0] = changed(
@@ -231,7 +227,7 @@ block.insert(next(n for n, rule in enumerate(block) if rule[1:] == caption[1:]),
 # C2-I-129).
 EXTENSION_NAME = r'[a-zA-Z](?:[\w-]*[a-zA-Z0-9])?'
 inline = rules['inlinecontent']
-role = old._BaseCarveLexer.tokens['inlinecontent'][32]
+role = old._BaseCarveLexer.tokens['inlinecontent'][31]
 inline[inline.index(role)] = changed(role, old._Scan(
     r'(?<!(?<!\\):)(:)(' + EXTENSION_NAME + r')(\[)', '', r'\]', reach='paragraph', whole=False))
 
@@ -258,14 +254,14 @@ block[metadata_at:metadata_at] = [
     (old._AttrsRun(r'^((?:' + old._ATTRS + r'[ \t]*\n)+)' + TYPED_BODY), bygroups(Name.Attribute, *TYPED_TOKENS)),
 ]
 
-# Ordered markers take a task box too (C2-B-046).
-task = next(n for n, rule in enumerate(block)
-            if isinstance(rule[0], str) and rule[0].endswith(r'(\[[ xX_>?/!-]\])(?= +[ \t]*[^ \t\n])'
-                                                         r'(?:( +)(\+)(?=[ \t]*$))?'))
+# Ordered markers take a task box too, after the spaces they need (C2-B-046).
+task = block.index(next(rule for rule in block if rule[1:] == old._BaseCarveLexer.tokens['block'][24][1:]))
 block.insert(task, (
-    r'^(' + old._MARGIN + r')(' + ordered2 + r'(?:' + old._ATTRS + r')?)'
-    r'( +)(\[[ xX_>?/!-]\])(?= +[ \t]*[^ \t\n])',
-    bygroups(Text, Number.Integer, Text, Name.Constant)))
+    code_only(r'^(' + old._MARGIN + r')(?:((?:' + old._ORDERED_ONE + '|' + old._DOT + r')(?:' + old._ATTRS + r')?)( )'
+              r'|(' + old._ORDERED_TWO + r'(?:' + old._ATTRS + r')?)(  ))'
+              r'(\[[ xX_>?/!-]\])(?= +[ \t]*[^ \t\n])' + old._TASK_TAIL),
+    bygroups(Text, Number.Integer, Text, Number.Integer, Text, Name.Constant, Text,
+             old.using(old.this, state='nested'))))
 
 # Every `|=` cell prefix in a row is a header cell mark (C2-B-171).
 table.insert(0, (HEADER_MARK, Operator.Table.Header))

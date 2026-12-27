@@ -1,7 +1,7 @@
 """Nested same-lexer runs must not depend on Python's recursion limit."""
 
 import pytest
-from pygments.token import Error, Generic, Punctuation
+from pygments.token import Error, Generic, Number, Punctuation
 
 from pygments_carve import CarveLexer
 
@@ -10,6 +10,7 @@ from pygments_carve import CarveLexer
     ('> ' * 200 + 'x\n', Punctuation),
     ('{^' * 200 + 'x' + '^}' * 200, Generic.Emph),
     ('- ' * 200 + 'x\n', Punctuation),
+    ('1. [x] ' * 200 + 'x\n', Number.Integer),
     ('{_' * 200 + 'x' + '_}' * 200, Generic.Underline),
 ])
 def test_deep_same_lexer_nesting(source, expected):
