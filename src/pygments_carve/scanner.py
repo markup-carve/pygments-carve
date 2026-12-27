@@ -375,7 +375,9 @@ def _paragraph_breaks(text):
         for at in _positions(text, 'paragraph', r'\n' + _PARAGRAPH_BREAK):
             lazy = _LAZY_TEXT.match(text, at + 1)
             owner = _open_paragraph(text, at + 1) if lazy else None
-            if owner is None or (lazy.group(1) and owner[0]):
+            if owner is None or (lazy.group(1) and owner[0]) or (
+                    # A definition ends the footnote above it (`_absorbed`).
+                    _NOTE_DEFINITION.match(text, at + 1) and not _absorbed(text, at + 1)):
                 breaks.append(at)
     return breaks
 
@@ -1495,7 +1497,8 @@ def _in_div(text, line):
         start, stop = next(opaque)
         at, inside, open_divs, fence = [0], [False], [], None
         for m in _DIV_LINE.finditer(text, _front_matter_end(text)):
-            while m.start() >= stop > 0:
+            # A range that starts in an open fence is part of the fence.
+            while m.start() >= stop > 0 or (fence and m.start() >= start):
                 start, stop = next(opaque)
             if m.start() >= start:
                 continue

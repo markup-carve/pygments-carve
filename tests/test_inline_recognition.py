@@ -185,6 +185,7 @@ def test_a_definition_follows_front_matter():
     '---yaml\n::: note\n---\n',
     '- ::: note\n  x\n  :::\n\ny\n',
     '::: note\n- ```\n  x\n\n:::\n',
+    '::: note\n%%%\n\n---yaml\n%%%\n:::\n',
 ])
 def test_a_definition_below_a_closed_div(above):
     tokens = lex(f'x[^a]\n\n{above}\n[^a]: note\n')
@@ -199,3 +200,9 @@ def test_a_code_span_runs_across_a_lazy_line(line):
 @pytest.mark.parametrize('line', ['%% c', '| c |', '***'])
 def test_a_code_span_ends_with_its_paragraph(line):
     assert not any(token is String.Backtick for token, _ in lex(f'x `a\n{line}\nd` y\n'))
+
+
+def test_a_code_span_ends_with_its_footnote():
+    source = 'x[^b]\n\n[^a]: `one\n[^b]: `two`\n'
+    assert values(source, Name.Label) == ['b', 'a', 'b']
+    assert values(source, String.Backtick) == ['two']
