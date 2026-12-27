@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 from pygments.token import Error
 
+from corpus import sources
 from pygments_carve import CarveLexer
 
 ROOT = Path(os.environ.get('CARVE_SPEC_02', 'spec-02'))
@@ -20,11 +21,7 @@ GRAMMAR_CASES = Path(__file__).resolve().parents[1] / 'carve-grammars' / 'tests'
 def inputs():
     assert GRAMMAR_CASES.is_file(), 'the pinned 0.2 grammar inventory is missing'
     assert CORPUS.is_dir(), 'the 0.2 spec corpus is missing'
-    rows = []
-    for file in ('examples.json', 'clause-cases.json'):
-        payload = json.loads((CORPUS / file).read_text())
-        rows.extend((row['id'], row['input']) for row in payload.get('examples', payload.get('cases', []))
-                    if isinstance(row.get('input'), str))
+    rows = sources(CORPUS)
     assert len(rows) >= 900, f'only {len(rows)} 0.2 corpus sources'
     return rows
 
