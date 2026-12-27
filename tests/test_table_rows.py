@@ -79,7 +79,7 @@ def test_not_a_continuation_row(source):
     ('- | a |\n%% note\n  | ^ |\n', '^'),
     ('{header-rows=0}\n|= a |\n| ^ |\n', '^'),
     ('{.x header-rows=0}\n{.y}\n|= a |\n| ^ |\n', '^'),
-    ('{header-rows=1}\n| a | b |\n| ^ | < |\n', '^<'),
+    ('{header-rows=1}\n| a | b |\n| ^ | < |\n', '<'),
     ('- > | a |\n  > | ^ |\n', '^'),
     ('> - | a |\n>   | ^ |\n', '^'),
     ('> - | a |\n   >  | ^ |\n', '^'),
@@ -105,6 +105,55 @@ def test_span_marks_that_merge(source, marks):
 ])
 def test_span_marks_that_merge_nothing(source):
     assert not has(lex(source), *MERGES)
+
+
+@pytest.mark.parametrize('source, marks', [
+    ('{header-rows=1}\n| a |\n| ^ |\n', ''),
+    ('{header-rows}\n| a |\n| b |\n| ^ |\n', '^'),
+    ('{header-rows=2}\n|= a |\n| ^ |\n| ^ |\n', '^'),
+    ('{header-rows=99999999999}\n|= a |\n| ^ |\n', '^'),
+    ('{header-rows=x}\n|= a |\n| ^ |\n', ''),
+    ("{header-rows=1}\n{header-rows='0'}\n|= a |\n| ^ |\n", '^'),
+    ('{header-rows=1}\n%% note\n| a |\n| ^ |\n', ''),
+    ('{header-rows=1}\n| a |\n+ b | c |\n| d | ^ |\n', ''),
+    ('{footer-rows=1}\n| a |\n| ^ |\n| ^ |\n', '^'),
+    ('{footer-rows=9}\n| a |\n| ^ |\n', '^'),
+    ('{footer-rows=1}\n|= a |\n|= ^ |\n', '^'),
+    ('{footer-rows=1 body-rows=""}\n|= a |\n|= ^ |\n', ''),
+    ('{body-rows="1, 2"}\n| a |\n| ^ |\n| ^ |\n', '^'),
+    ('{body-rows="1,1"}\n| a |\n| ^ |\n| ^ |\n', '^^'),
+    ('{body-rows="1,1" body-header-rows="1,0"}\n| a |\n| ^ |\n| ^ |\n', '^'),
+    ('{body-rows="1,1" body-header-cols="1"}\n| a |\n| ^ |\n', '^'),
+    ('- > {footer-rows=1}\n  > {.x}\n  > | a |\n  > | ^ |\n', ''),
+    ('{header-rows=0000000001}\n| a |\n| ^ |\n', ''),
+    ('{body-rows="1\\,1"}\n| a |\n| ^ |\n', ''),
+    ('text\n{header-rows=1}\n| a |\n| ^ |\n', '^'),
+    ('text\n- {header-rows=2}\n  | a |\n  | ^ |\n  | ^ |\n', '^^'),
+    ('- first\n- {header-rows=0}\n  |= a |\n  | ^ |\n', '^'),
+    ('- first\n\n  {header-rows=1}\n  | a |\n  | ^ |\n', ''),
+    ('- first\n\n  {header-rows=1}\n| a |\n| ^ |\n', '^'),
+    ('> {header-rows=1}\n| a |\n| ^ |\n', '^'),
+    ('= H\n{header-rows=1}\n| a |\n| ^ |\n', ''),
+    ('= H\n  {header-rows=1}\n| a |\n| ^ |\n', '^'),
+    ('= H\n  {.x}\n{header-rows=1}\n| a |\n| ^ |\n', ''),
+    ('{header-rows=0}\n%% #region r\n|= a |\n| ^ |\n', '^'),
+    ('| a |\n%% #region r\n| ^ |\n', ''),
+    ('- {header-rows=1}\n%% #region r\n  | a |\n  | ^ |\n', '^'),
+    ('[a]: /url\n  {header-rows=1}\n| a |\n| ^ |\n', '^'),
+    ('[a]: /url\n{header-rows=1}\n| a |\n| ^ |\n', ''),
+    ('[a]: /url {.c}\n  {header-rows=1}\n| a |\n| ^ |\n', ''),
+    ('[a]: /url\n> {header-rows=1}\n> | a |\n> | ^ |\n', ''),
+    ('*[AB]: x\n  {header-rows=1}\n| a |\n| ^ |\n', '^'),
+    ('-{.k} {header-rows=1}\n  | a |\n  | ^ |\n', ''),
+    ('- -{.k} {header-rows=1}\n    | a |\n    | ^ |\n', ''),
+    ('{header-rows=1}\n| a |\n\n| b |\n| ^ |\n', '^'),
+    ('{header-rows=1}\n- | a |\n  | ^ |\n', '^'),
+    ('header-rows\n|= a |\n| ^ |\n', ''),
+    ('{header-rows=0 title="' + 'x' * 600 + '"}\n|= a |\n| ^ |\n', '^'),
+])
+def test_span_marks_stay_in_the_declared_group(source, marks):
+    found = [value.strip() for token, value in lex(source) if token in MERGES]
+    assert ''.join(found) == marks
 
 
 def test_marks_above_a_merged_cell():
@@ -146,6 +195,22 @@ def test_a_closing_pipe_in_a_code_span_closes_no_row(tail):
     assert not has(lex(f'| `foo | {tail}\n+ b |\n'), Punctuation.Table)
     doubled = tail.replace('`', '``')
     assert not has(lex(f'| ``foo | {doubled}\n+ b |\n'), Punctuation.Table)
+
+
+@pytest.mark.parametrize('tail', [
+    '{k="`p|q`"}', ' {k="`|`"}', "{k='``|``'}", '{k="`"}{l="|`"}', '{k="|`p|q`"}', '{.x k="`|`"} %% note',
+])
+@pytest.mark.parametrize('before', ['', '- ', '> '])
+def test_a_pipe_between_backticks_in_a_row_attribute(before, tail):
+    tokens = lex(f'{before}| `a` | b |{tail}\n')
+    assert [value for token, value in tokens if token is Punctuation.Table] == ['|'] * 3
+    attribute = tail.split(' %%')[0].strip()
+    assert ''.join(value for token, value in tokens if token is Name.Attribute) == attribute
+
+
+@pytest.mark.parametrize('source', ['| `a ``b | {k="`p|q`"}\n', '| \\`a` | b |{k="`p|q`"}\n'])
+def test_a_code_span_that_ends_in_the_attributes_holds_the_closing_pipe(source):
+    assert not has(lex(source), Punctuation.Table)
 
 
 def test_cell_padding_is_read_once():

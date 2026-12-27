@@ -44,7 +44,7 @@ import bisect
 import re
 import unicodedata
 from functools import lru_cache
-from itertools import takewhile
+from itertools import accumulate, takewhile
 
 from pygments.lexer import (
     RegexLexer,
@@ -234,10 +234,18 @@ _OTHER_OPENER = (
 #: space, then a comment that holds no pipe (C2-B-167).
 _ROW_TAIL = r'(?: ?' + _ATTRS + r')?(?:[ \t]+%%[^|\n]*|[ \t]*)$'
 
+#: A pipe behind an odd number of backtick runs.
+_PIPE_AFTER_TICK = r'[^`\n]*`+(?:[^`\n]+`+[^`\n]+`+)*[^`\n]*\|'
+
+#: Row content whose code spans all close, up to a pipe with a row tail behind it.
+_CLOSED_ROW = (r'(?:[^`\\\n]|\\[^\n]|(?<!`)(?:`[^`\n]+`|``[^`\n]+``|```[^`\n]+```)(?!`))*\|'
+               + _ROW_TAIL)
+
 #: The rest of a table row: its content, its unescaped closing pipe and the tail.
 #: An odd number of backtick runs before the last pipe and one more after it put the
-#: pipe in a code span, so such a line is no row.
-_CLOSING_PIPE = r'(?![^`\n]*`+(?:[^`\n]+`+[^`\n]+`+)*[^`\n]*\|[^|`\n]*`[^|\n]*$)[^\n]*(?<!\\)(?:\\\\)*\|'
+#: pipe in a code span, so such a line is no row, unless that pipe is in the tail.
+_CLOSING_PIPE = (r'(?:(?=' + _CLOSED_ROW + r')|(?!' + _PIPE_AFTER_TICK
+                 + r'[^|`\n]*`[^|\n]*$))[^\n]*(?<!\\)(?:\\\\)*\|')
 _ROW_END = _CLOSING_PIPE + _ROW_TAIL
 
 #: A line that ends an open paragraph. List markers, a caption and a lone `+`
@@ -499,6 +507,7 @@ _ABSORBED = re.compile(
     r'|%%(?!%|[ \t]*#(?:region|endregion)\b)|::[a-zA-Z](?:[\w-]*[a-zA-Z0-9])?\[[^\n]*\](?:' + _ATTRS + r')?[ \t]*$'
     r'|(?:' + _ATTRS + '|' + _INCLUDE + r')[ \t]*$')
 _ATTRS_ALONE = re.compile(r'(?:' + _ATTRS_LINE + r')+[ \t]*$')
+_QUOTED_ATTRS = re.compile(r'(?:>[ \t]+)+' + _ATTRS + r'[ \t]*$')
 
 
 _FRONT_MATTER = re.compile(r'\ufeff?---(?: ?[A-Za-z0-9]+)?[ \t]*\n(?:[^\n]*\n)*?---[ \t]*(?:\n|\Z)')
@@ -557,7 +566,8 @@ def _line_states(text):
             label = None
             columns = _content_columns(text, body, stop, at)
             content = _past_markers(text, body, stop) if columns else body
-            absorbed = _ABSORBED.match(text, content, stop) is not None
+            absorbed = _ABSORBED.match(text, content, stop) is not None or (
+                columns and _QUOTED_ATTRS.match(text, content, stop) is not None)
             titled = _HEADING_START.match(text, content, stop) is not None
             if content == stop or (absorbed and columns) or (
                     not absorbed and _OWN_BLOCK.match(text, content, stop)) or (
@@ -1065,13 +1075,15 @@ def _fence_depth(prefix):
 
 
 def _content_columns(text, at, stop, line):
-    """The content column of each marker the line's content starts with."""
-    columns = []
+    """The content column of each marker the line's content starts with. The
+    attributes of a marker take no part in it."""
+    columns, glued = [], 0
     while True:
         found = _LIST_MARKER.match(text, at, stop)
         if found is None:
             break
-        columns.append(_column(text, line, found.start(found.lastindex) if found.lastindex else found.end()))
+        glued += sum(map(len, re.findall(_ATTRS, found.group())))
+        columns.append(_column(text, line, found.start(found.lastindex) if found.lastindex else found.end()) - glued)
         at = found.end()
     found = _HOST_MARKER.match(text, at, stop)
     if found:
@@ -1981,11 +1993,12 @@ def _silent(lexer, match):
 
 
 #: A line that continues a table: a row, a `+` row or a comment line, which the
-#: table skips. A region marker or a comment fence ends it.
+#: table skips. A region marker or a comment fence ends it. An attribute line
+#: belongs to the table below it, also across a region marker (C2-B-137).
 _TABLE_LINE = re.compile(
     r'^(' + _MARGIN + _MARKER_RUN + r'(?:\[[ xX_>?/!-]\][ \t]+|::?[ \t]+|\[\^[^\]\n]+\]:[ \t]+)?)'
     r'(?:(\|' + _CLOSING_PIPE + r')' + _ROW_TAIL + r'|(\+' + _CLOSING_PIPE + r')[ \t]*$'
-    r'|(%%)(?!%|' + _REGION + r')[^\n]*$)', re.M)
+    r'|(%%)(?!%|' + _REGION + r')[^\n]*$|(' + _ATTRS + r')[ \t]*$|(%%' + _REGION + r'))', re.M)
 #: An escape, a closed code span, a lone backtick run or a separator.
 _ROW_PART = re.compile(r'\\[^\n]|(?<!`)(`+)(?!`)[^\n]*?(?<!`)\1(?!`)|`+|(\|)')
 _CELL = re.compile(r'(=(?=[ \t{<>?~]|$))?(?:' + _ALIGN_PARTS + '|' + _ATTRS + r')?[ \t]*(?:([<^])[ \t]*)?$')
@@ -2030,9 +2043,6 @@ def _place(cells, above):
     return row, marks
 
 
-_ROW_GROUPS = re.compile(r'\b(?:header|body|footer)-rows\b')
-
-
 def _past_quotes(prefix, count):
     """What follows the first ``count`` quote markers of a row's prefix."""
     at = 0
@@ -2042,50 +2052,174 @@ def _past_quotes(prefix, count):
 
 
 def _tables(text):
-    """``(marks, rows)``: the offset of every span mark that merges cells, and
-    of the `+` of every row that continues the one above it."""
+    """``(tables, joined)``: the attribute lines, the first row and the rows of
+    every table, and the offset of the `+` of every row that continues the one
+    above it. The lines are matches; a row is its cells, or the number of cells
+    of a `+` row."""
     memo = _indexes(text)
     if 'tables' in memo:
         return memo['tables']
-    marks, joined = set(), set()
-    above, head, expected, depth, column = None, False, -1, 0, 0
-    outer, declared = 0, False
+    tables, joined = [], set()
+    rows, attributes, expected, depth, column, outer = None, [], -1, 0, 0, 0
     for line in _TABLE_LINE.finditer(text):
-        if line.group(4) and line.start() == expected and not line.group(1).strip(' \t>'):
+        if (line.group(4) or line.group(6)) and line.start() == expected and not line.group(1).strip(' \t>'):
             # A comment line closes no container (C2-B-137).
             expected = line.end() + 1
+            if line.group(6):
+                # A region marker is a block, so one left of the item ends it.
+                prefix = line.group(1).expandtabs(4)
+                rows = None
+                if prefix.count('>') != depth or len(_past_quotes(prefix, outer)) < column:
+                    attributes = []
             continue
         prefix = line.group(1).expandtabs(4)
         hosted = _ROW_HOST.search(prefix)
         inner = _past_quotes(prefix, outer) if prefix.count('>') == depth else ''
         if (line.start() != expected or hosted or prefix.count('>') != depth
                 or len(inner) - len(inner.lstrip(' ')) < column):
-            above, depth = None, prefix.count('>')
+            rows, attributes, depth = None, [], prefix.count('>')
             # The quotes outside the item that holds the table, and the least
             # indent behind them that keeps a row in it.
             outer = prefix.count('>', 0, hosted.start()) if hosted else 0
             column = len(_past_quotes(prefix[:hosted.start()], outer)) + 1 if hosted else 0
-            # `header-rows` moves the end of the head, so there every mark counts.
-            attributes = text[max(line.start() - 500, 0):line.start()]
-            declared = _ROW_GROUPS.search(attributes, attributes.rfind('\n\n') + 1) is not None
         expected = line.end() + 1
-        if line.group(2):
-            cells = _cells(text, *line.span(2))
-            row, found = _place(cells, above or [])
-            leads = (above is None or head) and any(cell[0] for cell in cells) and all(
-                cell[0] or cell[2] in found for cell in cells)
-            if declared:
-                found = [cell[2] for cell in cells if cell[1]]
-            elif head and not leads:
-                row, found = _place(cells, [])
-            above, head = row, leads
-            marks.update(found)
-        elif line.group(3) and above is not None:
+        if line.group(5):
+            rows = None
+            attributes.append(line)
+        elif line.group(2):
+            if rows is None:
+                rows = []
+                tables.append((attributes, line, rows))
+                attributes = []
+            rows.append(_cells(text, *line.span(2)))
+        elif line.group(3) and rows is not None:
             joined.add(line.start(3))
-            width = sum(1 for part in _ROW_PART.finditer(text, *line.span(3)) if part.group(2))
-            above.extend([at, 1, True] for at in range(len(above), width))
-    memo['tables'] = marks, joined
-    return marks, joined
+            rows.append(sum(1 for part in _ROW_PART.finditer(text, *line.span(3)) if part.group(2)))
+        else:
+            attributes = []
+    memo['tables'] = tables, joined
+    return tables, joined
+
+
+def _count(value):
+    """The number an attribute value spells, 1 for an empty one, else None."""
+    if not value:
+        return 1
+    if not re.fullmatch('[0-9]+', value):
+        return None
+    digits = value.lstrip('0') or '0'
+    return int(digits) if len(digits) < 10 else 10 ** 9
+
+
+def _counts(value, length=None):
+    """The numbers of a comma-separated list, or None if it is no such list."""
+    entries = [entry.strip(' ') for entry in value.split(',')] if value.strip(' ') else []
+    counts = [_count(entry) if entry else None for entry in entries]
+    return None if None in counts or length not in (None, len(counts)) else counts
+
+
+def _container(text, line):
+    """``(depth, column)`` of the container that holds a line of ``_tables``, the
+    column counted from the last quote marker."""
+    at, prefix = line.start(), line.group(1)
+    _, width, base, indent = _line_prefix(text, at, line.end())
+    columns = _content_columns(text, at + width, line.end(), at)
+    depth = prefix.count('>')
+    if not columns:
+        return depth, _owner_column(text, at, indent, depth, base)[0] - base
+    return depth, 0 if prefix.rstrip().endswith('>') else columns[-1] - base
+
+
+#: A link definition without attributes, or an abbreviation: an indented line
+#: below continues it. Inside a container neither is one.
+_DEFINITION_LINE = re.compile(r'([ \t]*)(?:\[(?!\^)[^\]\n]+\]:[ \t](?![^\n]*\}[ \t]*$)|\*\[[^\]\n]+\]:[ \t])', re.M)
+
+
+def _taken_by_block_above(text, line):
+    """Whether a paragraph, heading or link definition above the attribute line takes it."""
+    if any(line.end() + 1 in state for state in _line_states(text)):
+        return True
+    _, _, base, indent = _line_prefix(text, line.start(), line.end())
+    definition = _DEFINITION_LINE.match(text, text.rfind('\n', 0, max(line.start() - 1, 0)) + 1)
+    if definition and not line.group(1).strip() and indent > len(definition.group(1)):
+        return True
+    # A list marker interrupts a paragraph only inside a list item.
+    above = _open_paragraph(text, line.start())
+    return above is not None and above[1] <= base
+
+
+def _table_values(text, attributes, row):
+    """The keys and values of the attribute lines of the table that starts with ``row``."""
+    values = {}
+    for line in attributes:
+        if _taken_by_block_above(text, line) or _container(text, line) != _container(text, row):
+            continue
+        for part in re.findall(_ATTR_PART, line.group(5)):
+            key, _, value = part.partition('=')
+            if value[:1] in ('"', "'"):
+                value = re.sub(r'\\([!-/:-@\[-`{-~])', r'\1', value[1:-1])
+            values[key] = value
+    return values
+
+
+def _head_rows(rows):
+    """How many rows lead the table with header cells alone."""
+    above, head = [], 0
+    for cells in rows:
+        if isinstance(cells, int):
+            above.extend([at, 1, True] for at in range(len(above), cells))
+            continue
+        above, found = _place(cells, above)
+        if not any(cell[0] for cell in cells) or not all(cell[0] or cell[2] in found for cell in cells):
+            break
+        head += 1
+    return head
+
+
+def _group_starts(rows, values):
+    """The index of each row that starts a head, body or foot, `+` rows left
+    out: no span mark reaches across one."""
+    total = sum(1 for cells in rows if not isinstance(cells, int))
+    limit = _count(values['header-rows']) if 'header-rows' in values else None
+    foot = _count(values['footer-rows']) if 'footer-rows' in values else None
+    foot = foot or 0
+    bodies = values.get('body-rows')
+    if limit is None:
+        head = _head_rows(rows)
+        if (0 < foot <= total and bodies is not None and not bodies.strip(' ')
+                and not values.get('body-header-rows', '').strip(' ') and 'body-header-cols' not in values):
+            head = min(head, total - foot)
+    else:
+        head = min(limit, total)
+    foot = min(foot, total - head)
+    starts = {head, total - foot}
+    data = None if bodies is None else _counts(bodies)
+    if data:
+        header = _counts(values['body-header-rows'], len(data)) if 'body-header-rows' in values else [0] * len(data)
+        columns = values.get('body-header-cols', ',' * (len(data) - 1)).split(',')
+        if (header is not None and sum(data) + sum(header) == total - head - foot and len(columns) == len(data)
+                and all(re.fullmatch(' *[0-9]* *', entry) for entry in columns)):
+            starts.update(accumulate(map(sum, zip(data, header)), initial=head))
+    return starts
+
+
+def _span_marks(text):
+    """The offset of every span mark that merges cells."""
+    memo = _indexes(text)
+    if 'span-marks' in memo:
+        return memo['span-marks']
+    marks = memo['span-marks'] = set()
+    for attributes, first, rows in _tables(text)[0]:
+        starts = _group_starts(rows, _table_values(text, attributes, first))
+        above, index = [], 0
+        for cells in rows:
+            if isinstance(cells, int):
+                above.extend([at, 1, True] for at in range(len(above), cells))
+                continue
+            above, found = _place(cells, [] if index in starts else above)
+            marks.update(found)
+            index += 1
+    return marks
 
 
 _BLOCK_OPENER = re.compile(
@@ -2719,7 +2853,7 @@ class _BaseCarveLexer(RegexLexer, metaclass=_ScanMeta):
                 # The row above decides whether a mark merges cells, and only
                 # the whole document shows it. One that merges none is text.
                 if marks is None:
-                    marks = _tables(text)[0]
+                    marks = _span_marks(text)
                 if index + len(value) - len(value.lstrip()) not in marks:
                     token = Text
             previous = token
