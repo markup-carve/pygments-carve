@@ -43,6 +43,8 @@ Spec: https://markup-carve.github.io/carve/
 import bisect
 import re
 import unicodedata
+from functools import lru_cache
+from itertools import takewhile
 
 from pygments.lexer import (
     RegexLexer,
@@ -223,12 +225,6 @@ _FENCE_INFO = r'(?:' + _FENCE_ATTRS + '|' + _CODE_PARTS + _FENCE_ATTR_TAIL + ')'
 _RAW_INFO = r'=[a-zA-Z][\w+.-]*(?: +"[^"\n]*")?' + _FENCE_ATTR_TAIL
 
 
-#: How many lines a fenced body may hold before the fence stops pairing. See
-#: the fence rules below: this is the bound that keeps an unpairable opener from
-#: costing a scan of the rest of the document.
-_FENCE_BODY_LINES = 512
-
-
 #: The recovery of carve#4807: a language token that ends at whitespace, a
 #: quote, `{` or `[` and is followed by invalid metadata still opens a fence in
 #: that language, unless the rest of the line holds a run as long as the opener
@@ -237,17 +233,6 @@ _RECOVERED_INFO = (
     r' ?[A-Za-z0-9_+#./-]+(?=[^\S\n]|[\ufeff"\u201c\u201d{\[])(?![^\n]*\3)[^\n]*$'
 )
 
-#: A column-0 opener right under a marker line ending in `+` (`- +`, `[^n]: +`).
-#: Group 2 takes part, empty, and the body runs to a closer within the bound
-#: or, unclosed, to its first blank (carve#5304). A `+` alone on its line, or after prose, has no such end.
-#: One-line attribute lines may sit between, and the host is one marker at
-#: column 0: a nested or indented one leaves the fence outside (`_AttachedFence`).
-_ATTACHED = r'(?<=[-*.:>)][ \t]\+\n)|(?<=[-*.:>)][ \t]\+[ \t]\n)'
-
-#: True where group 2 is a real margin: `(?!\2)` fails on an empty one, and an
-#: empty `\2` is never preceded by a blank character at a line start.
-_INDENTED = r'(?=(?!\2)|\2(?<=[ \t]))'
-
 #: A column-0 opener line whose info string neither conforms nor recovers. It
 #: is paragraph text, and its run opens an inline code span.
 _FALLBACK = (
@@ -255,19 +240,10 @@ _FALLBACK = (
     r'(?! ?[A-Za-z0-9_+#./-]+(?=[^\S\n]|[\ufeff"\u201c\u201d{\[])(?![^\n]*(?:```|~~~))[^\n]*$)'
 )
 
-#: The body and closer of a fence pair. At column 0 (group 2 did not take part)
-#: the closer is optional and the body runs to it or to the end of the document
-#: (carve#4018, PART 0 S1). Nothing is searched ahead, so no line is scanned
-#: twice. An indented opener sits in a container the lexer does not track, so
-#: it still pairs within `_FENCE_BODY_LINES` or opens nothing.
-_FENCE_TAIL = (
-    r'((?(2)(?:' + _INDENTED + r'(?:[^\n]*\n){0,' + str(_FENCE_BODY_LINES) + r'}?'
-    r'|(?!' + _INDENTED + r')(?:(?:[^\n]*\n){0,' + str(_FENCE_BODY_LINES) + r'}?(?=\3\4*[ \t]*$)'
-    r'|(?:(?!\3\4*[ \t]*$)(?![ \t]*(?:\n|\Z))[^\n]*(?:\n|\Z))*))'
-    r'|(?:(?!\3\4*[ \t]*$)[^\n]*(?:\n|\Z))*))'
-    r'((?(2)\2))((?(2)(?:' + _INDENTED + r'\3\4*|(?!' + _INDENTED + r')(?:\3\4*)?)'
-    r'|(?:\3\4*)?))([ \t]*)$'
-)
+#: A fence pair's body and closer, and the body of a fence its container ends
+#: first. Both have the same groups, so one action reads either.
+_FENCE_TAIL = r'((?:[^\n]*\n)*?)([ \t]*)(\3\4*)([ \t]*)'
+_OPEN_FENCE_TAIL = r'([\s\S]*)()()()'
 
 
 #: An ordered marker and its delimiter. The value is a number, a letter, or a
@@ -712,55 +688,140 @@ class _Code(_Scan):
         return _CodeScan(self, flags)
 
 
-class _ContainerFence(_Scan):
-    """A fence opened inside a container: on a list item's or a description's
-    marker line, or behind a quote marker.
+#: One quote marker, which ends its line or has a space after it.
+_QUOTE_MARK = r'(?:[ \t]*>(?: |$))'
 
-    A regex cannot hold a fence there. The closer of a fence in an item sits at
-    the item's CONTENT COLUMN, the width of the marker line's prefix, which a
-    pattern can match but not measure; and every line of a fence in a quote
-    carries the quote's own prefix. So the body is walked line by line, as far
-    as `_FENCE_BODY_LINES`: a line further left than the container's content,
-    or a line that leaves the quote, ends the search with no pair, the same
-    trade the top-level fence rule makes for an opener with no closer.
+
+@lru_cache(maxsize=256)
+def _fence_stops(char, width, column, depth):
+    """Finds the lines that close a fence (group 1) or may end its container:
+    one without its quote markers, or one that starts left of ``column``."""
+    closer = r'[ \t]*(%s{%d,})[ \t]*$' % (re.escape(char), width)
+    if depth:
+        marks = _QUOTE_MARK + '{%d}' % depth
+        closer = marks + closer + '|(?!' + marks + ')'
+    elif column:
+        closer += r'|(?! {%d})[ \t]*(?=[^ \t\n])' % column
+    return re.compile('^(?:' + closer + ')', re.M).finditer
+
+
+def _fence_end(text, at, run, column=0, depth=0):
+    """``(end, closed)`` of the fence body starting at ``at``.
+
+    The body runs to its closer, a run at least as long at any indent, or to
+    the end of its container (C2-B-109 to C2-B-112): the first line without its
+    ``depth`` quote markers, or the first nonblank one left of ``column``.
     """
+    for found in _fence_stops(run[0], len(run), column, depth)(text, at):
+        line = found.start()
+        if found.group(1) if depth else _indent(text, line) >= column:
+            if found.group(1):
+                return found.end(), True
+            continue
+        if depth:
+            return line, False
+        # Blank lines below an unclosed body are not its own.
+        body = text[at:line].rstrip(' \t\n')
+        return (text.index('\n', at + len(body)) + 1 if body else at), False
+    return len(text), False
 
-    def __init__(self, opener, rest, quoted=False):
-        super().__init__(opener, rest, ())
-        self.quoted = quoted
 
-    def matcher(self, flags):
-        return _ContainerFenceScan(self, flags)
+_BLANKS = re.compile(r'[ \t]*')
 
 
-class _ContainerFenceScan(_ScanMatcher):
+def _indent(text, line):
+    """The column of the first character with content on the line at ``line``."""
+    lead = _BLANKS.match(text, line).group()
+    return _columns(lead)[-1] if '\t' in lead else len(lead)
+
+
+def _fence_column(text, line):
+    """The least column a line needs to stay in the container that holds the
+    fence opener on the line at ``line``, or 0 in no container.
+
+    A line past an item's, a description's or a note's marker is in it. The
+    walk up to the marker is memoized like the one of `_owner_column`.
+    """
+    memo = _indexes(text).setdefault('fence-column', {})
+    limit, at, path, result = _indent(text, line), line, [], None
+    while result is None:
+        if not at or not limit:
+            result = 0
+            break
+        stop = at - 1
+        at = text.rfind('\n', 0, stop) + 1
+        if (at, limit) in memo:
+            result = memo[at, limit]
+            break
+        path.append((at, limit))
+        if _indent(text, at) >= limit or not text[at:stop].strip(' \t'):
+            continue
+        shape = _shape(text[at:stop], 0)
+        held = [column for column, _ in takewhile(lambda mark: mark[1] != 'quote', shape[1])
+                if column < limit]
+        if held:
+            result = held[-1] + 1
+        elif shape[1] or not _lazy(text, at):
+            limit = min(limit, shape[0])
+    for key in path:
+        memo[key] = result
+    return result
+
+
+class _FenceScan(_ScanMatcher):
+    """A fence matched whole: ``opener``, then its body and closer as ``closed``
+    groups them, or its body alone as ``ended`` does where it has no closer."""
 
     def __init__(self, scan, flags):
-        super().__init__(scan, flags)
-        self.walks = {}
+        self.scan = scan
+        self.pattern = scan.pattern
+        self.opener = re.compile(scan.opener, flags)
+        self.closed = re.compile(scan.opener + scan.closed, flags)
+        self.ended = re.compile(scan.opener + scan.ended, flags)
+
+    def match(self, text, pos=0):
+        opened = self.opener.match(text, pos)
+        if opened is None:
+            return None
+        end, closed = self.scan.end(text, opened)
+        return (self.closed if closed else self.ended).fullmatch(text, pos, end)
+
+
+class _OwnLineFence(_Scan):
+    """A fence on a line of its own."""
+
+    closed, ended = _FENCE_TAIL, _OPEN_FENCE_TAIL
+
+    def __init__(self, opener):
+        super().__init__(opener, '', ())
+
+    def matcher(self, flags):
+        return _FenceScan(self, flags)
+
+    @staticmethod
+    def end(text, opened):
+        column = _fence_column(text, opened.start(2)) if opened.group(2) else 0
+        return _fence_end(text, opened.end(), opened.group(3), column)
+
+
+class _ContainerFence(_Scan):
+    """A fence opened inside a container: on a list item's or a description's
+    marker line, or behind quote markers, which every line of it carries."""
+
+    def __init__(self, opener, quoted=False):
+        super().__init__(opener, '', ())
+        self.quoted = quoted
+        self.closed = (r'((?:[^\n]*\n)*?)([ \t]*)((?:>[ \t]*)*>)([ \t]*)(\5\6*)([ \t]*)' if quoted
+                       else r'((?:[^\n]*\n)*?)([ \t]*)(\5\6*)([ \t]*)')
+        self.ended = r'([\s\S]*)' + '()' * (5 if quoted else 3)
+
+    def matcher(self, flags):
+        return _FenceScan(self, flags)
 
     def end(self, text, opened):
-        run, char = opened.group(5), opened.group(6)
-        if self.scan.quoted:
-            prefix = opened.group(2) + opened.group(3) + opened.group(4)
-            key = (prefix, char, len(run))
-        else:
-            key = (opened.end(4) - opened.start(2), char, len(run))
-        walk = self.walks.get(key)
-        if walk is None:
-            closer = re.escape(char) + r'{%d,}[ \t]*(?=\n|\Z)' % len(run)
-            if self.scan.quoted:
-                body = r'[ \t]*' + re.escape(opened.group(3)) + r'(?= |\n)[^\n]*\n'
-                closer = re.escape(prefix) + r'[ \t]*' + closer
-            else:
-                # A blank line, or one with content at or past the column; the
-                # two cannot both take a line, so the search cannot backtrack.
-                body = r'[ \t]*\n|[ \t]{%d}(?![ \t]*\n)[^\n]*\n' % key[0]
-                closer = r'[ \t]{%d}' % key[0] + closer
-            walk = self.walks[key] = re.compile(
-                r'(?:%s){0,%d}?%s' % (body, _FENCE_BODY_LINES, closer)).match
-        found = walk(text, opened.end())
-        return found.end() if found else None
+        column = 0 if self.quoted else _column(text, opened.start(2), opened.start(3)) + 1
+        depth = opened.group(3).count('>') if self.quoted else 0
+        return _fence_end(text, opened.end(), opened.group(5), column, depth)
 
 
 #: A list marker and the spaces after it; only a bullet takes a task state.
@@ -1058,22 +1119,18 @@ _ANY_FENCE_INFO = _NO_INFO_TICK + r'(?= ?(?:' + _RAW_INFO + '|' + _FENCE_INFO + 
 _ITEM_FENCE = _ContainerFence(
     r'^((?:\A\ufeff)?)([ \t]*)((?:[-*]|' + _ORDERED + r'|\.)(?:' + _ATTRS + r')?)'
     r'( +)((`|~)\6{2,})' + _ANY_FENCE_INFO
-    + r'([ \t]*)(=[a-zA-Z][\w+.-]*|[a-zA-Z][\w+#.-]*)?([^\n]*)(\n)',
-    r'((?:[^\n]*\n)*?)([ \t]*)(\5\6*)([ \t]*)')
+    + r'([ \t]*)(=[a-zA-Z][\w+.-]*|[a-zA-Z][\w+#.-]*)?([^\n]*)(\n)')
 
 #: The same on a description's `:` line.
 _DESCRIPTION_FENCE = _ContainerFence(
     r'^((?:\A\ufeff)?)([ \t]*)(:)'
     r'( +)((`|~)\6{2,})' + _ANY_FENCE_INFO
-    + r'([ \t]*)(=[a-zA-Z][\w+.-]*|[a-zA-Z][\w+#.-]*)?([^\n]*)(\n)',
-    r'((?:[^\n]*\n)*?)([ \t]*)(\5\6*)([ \t]*)')
+    + r'([ \t]*)(=[a-zA-Z][\w+.-]*|[a-zA-Z][\w+#.-]*)?([^\n]*)(\n)')
 
 #: A fence behind a quote marker; every line to its closer carries the marker.
 _QUOTED_FENCE = _ContainerFence(
-    r'^((?:\A\ufeff)?)([ \t]*)((?:> )*>)( )((`|~)\6{2,})' + _ANY_FENCE_INFO
-    + r'([ \t]*)(=[a-zA-Z][\w+.-]*|[a-zA-Z][\w+#.-]*)?([^\n]*)(\n)',
-    r'((?:[^\n]*\n)*?)([ \t]*)(\3)(\4[ \t]*)(\5\6*)([ \t]*)',
-    quoted=True)
+    r'^((?:\A\ufeff)?)([ \t]*)((?:> )*>)( +)((`|~)\6{2,})' + _ANY_FENCE_INFO
+    + r'([ \t]*)(=[a-zA-Z][\w+.-]*|[a-zA-Z][\w+#.-]*)?([^\n]*)(\n)', quoted=True)
 
 
 #: The tight inline constructs, shared by their rules and by `_masks`.
@@ -1110,99 +1167,8 @@ _AUTOLINK_BODY = (r'[a-zA-Z][a-zA-Z0-9+.-]*:' + _URL_CHAR + r'+'
                   r'|[A-Za-z0-9._+-]+@[A-Za-z0-9._+-]+\.[A-Za-z]+')
 _AUTOLINK = _Scan(r'(<)', r'(' + _AUTOLINK_BODY + r')(>)', r'[>\s]', stop=True)
 
-_DEFLIST_TERM = re.compile(r':: +[ \t]*[^ \t\n]')
-_ATTRS_LINE_RUN = re.compile(r'[ \t]*(' + _ATTRS_LINE + r'(?:' + _ATTRS_LINE + r')*)[ \t]*\n')
 _PLUS_LINE = re.compile(
     r'(?:(?:[-*]|' + _ORDERED + r'|\.)(?:' + _ATTRS + r')?|>|:|\[\^[^\]\n]+\]:)[ \t]+\+[ \t]*$')
-
-
-def _attached(text, at):
-    """Whether the line at ``at`` sits under a `+` marker line, directly or
-    with only attribute lines between, wrapped ones included (PART 9 §17 L3).
-    Each sits flush left or at the host's content column: a footnote's is two
-    past its `[^`, a quote's is never reached by an unmarked line."""
-    end = at - 1
-    while end >= 0 and text[end] == '\n':
-        start = text.rfind('\n', 0, end) + 1
-        if _PLUS_LINE.match(text, start, end):
-            return _attrs_lines_to(text, start, end + 1, at)
-        lead = text[start:end].lstrip(' \t')
-        if not lead or not (lead[0] == '{' or lead != text[start:end]):
-            return False
-        end = start - 1
-    return False
-
-
-def _attrs_lines_to(text, host, start, at):
-    """Whether ``text[start:at]`` is attribute lines only, each opener at an
-    indent the `+` host line ``text[host:start]`` admits."""
-    line = text[host:start - 1]
-    if line[0] == ':' and not _in_deflist(text, host):
-        return False
-    note = line.find('[^')
-    column = note + 2 if note >= 0 else line.rindex('+')
-    column = len(line) + 1 if '>' in line[:column] else _columns(line[:column])[-1]
-    while start < at:
-        m = _ATTRS_LINE_RUN.match(text, start, at)
-        if not m or not _wraps_past_brace(text, *m.span(1)):
-            return False
-        indent = _columns(text[start:m.start(1)])[-1]
-        if indent and indent < column:
-            return False
-        start = m.end()
-    return True
-
-
-def _in_deflist(text, start):
-    """Whether the `:` line at ``start`` is a description: the lines above it,
-    blank ones and other descriptions skipped, reach a `::` term. Without one
-    it is a paragraph line."""
-    memo = _indexes(text).setdefault('deflist', {})
-    seen, found = [], None
-    while start:
-        end = start - 1
-        start = text.rfind('\n', 0, end) + 1
-        if start in memo:
-            found = memo[start]
-            break
-        line = text[start:end]
-        bare = line.lstrip(' \t')
-        if _DEFLIST_TERM.match(bare):
-            found = True
-            break
-        if bare and not bare.startswith(': '):
-            found = False
-            break
-        seen.append(start)
-    for at in seen:
-        memo[at] = bool(found)
-    return bool(found)
-
-
-class _AttachedFence(_Scan):
-    """A column-0 fence rule whose `_ATTACHED` slot is decided by `_attached`:
-    no fixed-width lookbehind can skip attribute lines or read the whole
-    marker line."""
-
-    def __init__(self, pattern):
-        super().__init__(pattern, '', ())
-
-    def matcher(self, flags):
-        return _AttachedFenceMatcher(self.pattern, flags)
-
-
-class _AttachedFenceMatcher:
-
-    def __init__(self, pattern, flags):
-        self.pattern = pattern
-        self.full = re.compile(pattern.replace(_ATTACHED, '(?!)'), flags).match
-        self.forced = re.compile(pattern.replace(_ATTACHED, ''), flags).match
-
-    def match(self, text, pos=0):
-        if text.startswith(('`', '~'), pos) and pos and text[pos - 1] == '\n' \
-                and _attached(text, pos):
-            return self.forced(text, pos)
-        return self.full(text, pos)
 
 
 def _closes_item(text, line, start):
@@ -1506,10 +1472,8 @@ class _Braced(_Scan):
 _BODY = using(this, state='fencebody')
 _QUOTED_BODY = object()
 
-_CALLOUT = re.compile(r'<\d+>')
-
-#: Language name -> its lexer, or None where Pygments has none.
-_LANGUAGES = {}
+#: A code callout marker ends its line; elsewhere `<1>` is code.
+_CALLOUT = r'<\d+>(?=[ \t]*$)'
 
 
 class _DelimitedLexer(RegexLexer):
@@ -1563,20 +1527,34 @@ class TsvLexer(_DelimitedLexer):
     tokens = _DelimitedLexer.for_separator('\t')
 
 
+@lru_cache(maxsize=256)
 def _language(name):
-    hit = _LANGUAGES.get(name, False)
-    if hit is False:
-        try:
-            if name == 'csv':
-                hit = CsvLexer(stripnl=False, ensurenl=False)
-            elif name == 'tsv':
-                hit = TsvLexer(stripnl=False, ensurenl=False)
-            else:
-                hit = get_lexer_by_name(name, stripnl=False, ensurenl=False)
-        except ClassNotFound:
-            hit = None
-        _LANGUAGES[name] = hit
-    return hit
+    """The lexer of a language name, or None where Pygments has none."""
+    try:
+        if name == 'csv':
+            return CsvLexer(stripnl=False, ensurenl=False)
+        if name == 'tsv':
+            return TsvLexer(stripnl=False, ensurenl=False)
+        return get_lexer_by_name(name, stripnl=False, ensurenl=False)
+    except ClassNotFound:
+        return None
+
+
+def _language_tokens(language, source):
+    """The language's tokens for ``source``, their offsets counted from lengths.
+
+    A console lexer reports offsets of its own and drops a last line that has
+    no newline, so such a source is read again with one.
+    """
+    for added in ('',) if source.endswith('\n') else ('', '\n'):
+        tokens, at = [], 0
+        for _, ttype, value in language.get_tokens_unprocessed(source + added):
+            value = value[:len(source) - at]
+            tokens.append((at, ttype, value))
+            at += len(value)
+        if ''.join(value for _, _, value in tokens) == source:
+            return tokens
+    return [(0, String.Backtick, source)]
 
 
 def _delegated(language, quote):
@@ -1588,9 +1566,9 @@ def _delegated(language, quote):
     """
     def action(lexer, match, ctx=None):
         text = match.group()
-        marks = [(m.start(), m.end(), Name.Constant) for m in _CALLOUT.finditer(text)]
+        marks = [(m.start(), m.end(), Name.Constant) for m in re.finditer(_CALLOUT, text, re.M)]
         if quote:
-            marker = re.compile(r'^[ \t]*' + re.escape(quote) + r'(?: |$)', re.M)
+            marker = re.compile('^' + _QUOTE_MARK + '{%d}' % quote.count('>'), re.M)
             marks += [(m.start(), m.end(), Punctuation)
                       for m in marker.finditer(text)]
         code, insertions, at, removed = [], [], 0, 0
@@ -1602,7 +1580,7 @@ def _delegated(language, quote):
         code.append(text[at:])
         base = match.start()
         source = ''.join(code)
-        tokens = language.get_tokens_unprocessed(source) if language else [(0, String.Backtick, source)]
+        tokens = _language_tokens(language, source) if language else [(0, String.Backtick, source)]
         for index, ttype, value in do_insertions(insertions, tokens):
             yield base + index, ttype, value
     return action
@@ -2366,38 +2344,11 @@ class _BaseCarveLexer(RegexLexer, metaclass=_ScanMeta):
             # Pygments resets the stack to `root` at every line no rule
             # matches, so the state was abandoned before one body character was
             # read and `# x` inside a Python block was scoped as a heading
-            # (markup-carve/pygments-carve#32). Whole is also the only shape
-            # that can carry the opener's own CHARACTER and WIDTH (`\3\4*`: the
-            # grammar's `char(close) = char(open) and len(close) >= len(open)`)
-            # and its COLUMN (`\2`, exactly - "a closing run indented PAST its
-            # opener is not a delimiter but code content", which is what lets a
-            # fence hold a fence as sample text) into the search for the closer.
+            # (markup-carve/pygments-carve#32).
             #
-            # The body alternative is a single one, `[^\n]*\n`, taken lazily.
-            # There is exactly one way to split a span into whole lines, so the
-            # closer search never backtracks the way a second, overlapping
-            # alternative made it (markup-carve/pygments-carve#34).
-            #
-            # AT COLUMN 0 THE CLOSER IS OPTIONAL (`_FENCE_TAIL`, carve#4018):
-            # the body runs to the closer or the end of the document, and
-            # nothing is searched ahead. An INDENTED opener still has to pair.
-            #
-            # `_FENCE_BODY_LINES` IS THE BOUND ON THE INDENTED SEARCH, and it is
-            # load bearing. An opener that never finds its closer scans what is left
-            # of the document, so a file of openers that cannot pair - `` ```x ``
-            # repeated - costs one scan per line and the whole is QUADRATIC.
-            # Measured unbounded, doubling the input from 12000 to 96000
-            # characters of it multiplied the time by 3.05, 2.89 and 4.46, up to
-            # 35.9s; bounded, by 2.54, 2.25 and 2.15, up to 3.5s - which is 3.6x
-            # what this lexer costs on 96000 characters of ordinary prose, and
-            # the ratio near 2 that carve-grammars' `scan-superlinear.mjs` calls
-            # linear.
-            #
-            # WHAT THE BOUND TRADES AWAY: an indented fence whose body is longer
-            # than `_FENCE_BODY_LINES` does not pair, and its opener degrades to the
-            # lone-fence line below. The longest body in the 1564-document spec
-            # corpus is 3 lines and the longest across the spec's own
-            # documentation is 76.
+            # THE CLOSER IS SEARCHED FOR LINE BY LINE (`_fence_end`), and a
+            # fence its container ends first takes the lines up to there. So
+            # every opener claims what it scans, and the search stays linear.
             #
             # THE OPENER MUST CONFORM BEFORE IT CLAIMS A BODY. `_FENCE_INFO` is
             # the guard, with the language recovery of `_RECOVERED_INFO`: any
@@ -2411,35 +2362,25 @@ class _BaseCarveLexer(RegexLexer, metaclass=_ScanMeta):
             # verbatim. It is emitted as one token including the `=`, because
             # the format word without its sigil is not the construct. Its tail
             # stays outside the format token used for delegation.
-            (_AttachedFence(r'^((?:\A\ufeff)?)(?:([ \t]+|' + _ATTACHED + r')|)((`|~)\4{2,})' + _NO_INFO_TICK
+            (_OwnLineFence(r'^((?:\A\ufeff)?)([ \t]*)((`|~)\4{2,})' + _NO_INFO_TICK
              + r'(?= ?' + _RAW_INFO + r'[ \t]*$)'
-             r'([ \t]*)(=[a-zA-Z][\w+.-]*)([^\n]*)(\n)' + _FENCE_TAIL),
+             r'([ \t]*)(=[a-zA-Z][\w+.-]*)([^\n]*)(\n)'),
              _fenced(6, Text, Text, Punctuation, None, Text, Keyword.Type,
                      using(this, state='infostring'), Text,
                      _BODY, Text, Punctuation, Text)),
-            (_AttachedFence(r'^((?:\A\ufeff)?)(?:([ \t]+|' + _ATTACHED + r')|)((`|~)\4{2,})' + _NO_INFO_TICK
+            (_OwnLineFence(r'^((?:\A\ufeff)?)([ \t]*)((`|~)\4{2,})' + _NO_INFO_TICK
              + r'(?= ?(?:' + _FENCE_INFO + r')?[ \t]*$|' + _RECOVERED_INFO + r')'
-             r'([ \t]*)([A-Za-z0-9_+#./-]+)?([^\n]*)(\n)' + _FENCE_TAIL),
+             r'([ \t]*)([A-Za-z0-9_+#./-]+)?([^\n]*)(\n)'),
              _fenced(6, Text, Text, Punctuation, None, Text, Name.Builtin,
                      using(this, state='infostring'), Text,
                      _BODY, Text, Punctuation, Text)),
 
-            # A FENCE LINE THIS LEXER DOES NOT PAIR: an indented opener with no
-            # matching closer ahead, an opener whose info string falls back,
-            # and the closer of a pair the rules above did not take. It colours
-            # the delimiter run and its info string and claims nothing under it.
+            # A FENCE LINE THIS LEXER DOES NOT PAIR: an opener whose info string
+            # falls back, or one with no line below it. It colours the
+            # delimiter run and its info string and claims nothing under it.
             #
-            # A column-0 line here is an info-string fallback, or a fence
-            # attached by `+` that found no closer: both are paragraph text
-            # whose run opens an inline code span to the paragraph end, which
-            # is also where an attached fence ends (carve#5304), so the inline
-            # rules take it.
-            #
-            # WHAT THAT TRADES AWAY: an unterminated INDENTED fence runs to the
-            # end of its container, and here it opens nothing, because the
-            # lexer does not know where that container ends and a body run to
-            # the end of input would bury every block after it
-            # (markup-carve/pygments-carve#30).
+            # A column-0 fallback is paragraph text whose run opens an inline
+            # code span, so the inline rules take it.
             (r'^(?!' + _FALLBACK + r')(' + _MARGIN + r')(`{3,}|~{3,})([ \t]*)(=[a-zA-Z][\w+.-]*)',
              bygroups(Text, Punctuation, Text, Keyword.Type)),
             (r'^(?!' + _FALLBACK + r')(' + _MARGIN + r')(`{3,}|~{3,})([ \t]*)([a-zA-Z][\w+#.-]*)?([^\n]*)',
@@ -2447,8 +2388,7 @@ class _BaseCarveLexer(RegexLexer, metaclass=_ScanMeta):
                       using(this, state='infostring'))),
 
             # A fence inside a container: on an item's marker line, or behind a
-            # quote marker. `_ContainerFence` walks the body, because neither
-            # closer can be found by a pattern.
+            # quote marker.
             (_ITEM_FENCE,
              _fenced(8, Text, Text, Punctuation, Text, Punctuation, None, Text,
                      using(this, state='fencelang'), using(this, state='infostring'),
@@ -2635,7 +2575,7 @@ class _BaseCarveLexer(RegexLexer, metaclass=_ScanMeta):
         # `[^<]+` matches a newline like any other character, which is also
         # what makes the body reproduce its input.
         'fencebody': [
-            (r'<\d+>', Name.Constant),
+            (_CALLOUT, Name.Constant),
             (r'[^<]+|<', String.Backtick),
         ],
 
