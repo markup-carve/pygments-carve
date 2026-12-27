@@ -1075,13 +1075,15 @@ def _fence_depth(prefix):
 
 
 def _content_columns(text, at, stop, line):
-    """The content column of each marker the line's content starts with."""
-    columns = []
+    """The content column of each marker the line's content starts with. The
+    attributes of a marker take no part in it."""
+    columns, glued = [], 0
     while True:
         found = _LIST_MARKER.match(text, at, stop)
         if found is None:
             break
-        columns.append(_column(text, line, found.start(found.lastindex) if found.lastindex else found.end()))
+        glued += sum(map(len, re.findall(_ATTRS, found.group())))
+        columns.append(_column(text, line, found.start(found.lastindex) if found.lastindex else found.end()) - glued)
         at = found.end()
     found = _HOST_MARKER.match(text, at, stop)
     if found:
@@ -2128,8 +2130,9 @@ def _container(text, line):
     return depth, 0 if prefix.rstrip().endswith('>') else columns[-1] - base
 
 
-#: A link definition, whose attributes may stand on an indented line below it.
-_DEFINITION_LINE = re.compile(r'([ \t]*)\[(?!\^)[^\]\n]+\]:[ \t]')
+#: A link definition without attributes, or an abbreviation: an indented line
+#: below continues it. Inside a container neither is one.
+_DEFINITION_LINE = re.compile(r'([ \t]*)(?:\[(?!\^)[^\]\n]+\]:[ \t](?![^\n]*\}[ \t]*$)|\*\[[^\]\n]+\]:[ \t])', re.M)
 
 
 def _taken_by_block_above(text, line):
@@ -2138,7 +2141,7 @@ def _taken_by_block_above(text, line):
         return True
     _, _, base, indent = _line_prefix(text, line.start(), line.end())
     definition = _DEFINITION_LINE.match(text, text.rfind('\n', 0, max(line.start() - 1, 0)) + 1)
-    if definition and indent > len(definition.group(1)):
+    if definition and not line.group(1).strip() and indent > len(definition.group(1)):
         return True
     # A list marker interrupts a paragraph only inside a list item.
     above = _open_paragraph(text, line.start())
