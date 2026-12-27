@@ -3,7 +3,7 @@
 import pytest
 from pygments import highlight
 from pygments.formatters import NullFormatter
-from pygments.token import Generic, Name, Number, Punctuation, String
+from pygments.token import Generic, Keyword, Name, Number, Punctuation, String
 
 from pygments_carve import CarveLexer
 from pygments_carve.scanner import _language
@@ -70,10 +70,52 @@ def test_closer_at_another_indent(source):
     ':: t\n: ```\n  *x*\n\n*after*\n',
     '> ```\n> *x*\n\n*after*\n',
     '> > ```\n> > *x*\n> *after*\n',
+    '- a\n\n  > ```\n  > *x*\n> *after*\n',
+    '- a\n\n%% note\n  ```\n  *x*\n\n*after*\n',
 ])
 def test_unclosed_fence_ends_with_its_container(source):
     assert '*x*' in code(source)
     assert (Generic.Strong, 'after') in lex(source)
+
+
+@pytest.mark.parametrize('source', [
+    '- a\n\n  ```\n  foo\n+\n*x*\n  ```\n*after*\n',
+    '- ```\n  foo\n+\n*x*\n  ```\n*after*\n',
+    '- a\n  - b\n\n    ```\n    foo\n+\n*x*\n    ```\n*after*\n',
+])
+def test_an_attached_line_stays_in_the_fence_of_an_item(source):
+    assert '*x*' in code(source)
+    assert [value for kind, value in lex(source) if kind is Generic.Strong] == ['after']
+
+
+@pytest.mark.parametrize('source', [
+    '- a\n\n  ```\n  foo\n+\n\n*x*\n',
+    '- a\n\n  ```\n  foo\n+\n  *x*\n',
+    ':: t\n: a\n\n  ```\n  foo\n+\n*x*\n',
+])
+def test_a_plus_that_attaches_nothing_ends_the_fence(source):
+    assert (Generic.Strong, 'x') in lex(source)
+
+
+@pytest.mark.parametrize('blank', ['', '\n'])
+def test_a_marker_in_an_earlier_fence_owns_nothing(blank):
+    source = f'  ```\n- a\n  ```\n{blank}  ```\n*x*\n  ```\n\n*after*\n'
+    assert '*x*' in code(source)
+    assert [value for kind, value in lex(source) if kind is Generic.Strong] == ['after']
+
+
+@pytest.mark.parametrize('first, prefix', [('', ''), ('- ', '  '), ('> ', '> ')])
+def test_a_language_follows_one_space_at_most(first, prefix):
+    for space, delegated in [('', True), (' ', True), ('  ', False), ('\t', False)]:
+        tokens = lex(f'{first}```{space}python\n{prefix}print(1)\n{prefix}```\n', delegate=True)
+        assert ((Number.Integer, '1') in tokens) is delegated
+
+
+@pytest.mark.parametrize('tail', ['~', ' extra', ' "t" [l]'])
+def test_a_raw_fence_keeps_its_format_before_an_invalid_tail(tail):
+    tokens = lex(f'```=html{tail}\n<b>x</b>\n```\n', delegate=True)
+    assert (Keyword.Type, '=html') in tokens
+    assert (Name.Tag, 'b') in tokens
 
 
 @pytest.mark.parametrize('source', [
