@@ -111,3 +111,15 @@ def test_unknown_languages_are_not_kept_forever():
     for n in range(limit + 20):
         lex(f'```unknown-label-{n}\nx\n```', delegate=True)
     assert _language.cache_info().currsize <= limit
+
+
+@pytest.mark.parametrize('first, prefix', [('', ''), ('- ', '  '), ('> ', '> '), ('  ', '  ')])
+@pytest.mark.parametrize('info', ['rust,ignore', 'js}', 'js:x', '=html~', '  js', '\tjs', '{.a', '@x', 'a|b'])
+def test_any_info_string_without_a_backtick_opens_a_fence(first, prefix, info):
+    source = f'{first}```{info}\n{prefix}*x*\n{prefix}```\n\n*after*\n'
+    assert code(source).count('*x*') == 1
+    assert [value for kind, value in lex(source) if kind is Generic.Strong] == ['after']
+
+
+def test_a_backtick_in_the_info_string_opens_no_fence():
+    assert (Generic.Strong, 'b') in lex('~~~js `x`\n*b*\n~~~\n')

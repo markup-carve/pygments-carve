@@ -215,30 +215,12 @@ _FENCE_BLOCK = r'\{ *' + _FENCE_PART + r'(?: +' + _FENCE_PART + r')* *\}'
 _FENCE_ATTRS = r'(?:' + _FENCE_BLOCK + r')+'
 _NO_INFO_TICK = r'(?!`)(?![^\n]*`)'  # C2-B-118
 _FENCE_ATTR_TAIL = r'(?: *' + _FENCE_ATTRS + r')?'
-_CODE_PARTS = (
-    r'(?:[A-Za-z0-9_+#./-]+(?: +"[^"\n]*")?(?: +\[[^\]\n]*\])?'
-    r'|"[^"\n]*"(?: +\[[^\]\n]*\])?'
-    r'|\[[^\]\n]*\])'
-)
-_FENCE_INFO = r'(?:' + _FENCE_ATTRS + '|' + _CODE_PARTS + _FENCE_ATTR_TAIL + ')'
 #: Raw tails are reported and discarded, but the fence opens (C2-B-105, C2-B-122).
 _RAW_INFO = r'=[a-zA-Z][\w+.-]*(?: +"[^"\n]*")?' + _FENCE_ATTR_TAIL
 
 
-#: The recovery of carve#4807: a language token that ends at whitespace, a
-#: quote, `{` or `[` and is followed by invalid metadata still opens a fence in
-#: that language, unless the rest of the line holds a run as long as the opener
-#: (```` ```js foo``` ```` stays an inline code span). `\3` is the opener run.
-_RECOVERED_INFO = (
-    r' ?[A-Za-z0-9_+#./-]+(?=[^\S\n]|[\ufeff"\u201c\u201d{\[])(?![^\n]*\3)[^\n]*$'
-)
-
-#: A column-0 opener line whose info string neither conforms nor recovers. It
-#: is paragraph text, and its run opens an inline code span.
-_FALLBACK = (
-    r'(?:\A\ufeff)?(?:`{3,}|~{3,})(?! ?(?:' + _FENCE_INFO + r')?[ \t]*$)'
-    r'(?! ?[A-Za-z0-9_+#./-]+(?=[^\S\n]|[\ufeff"\u201c\u201d{\[])(?![^\n]*(?:```|~~~))[^\n]*$)'
-)
+#: A column-0 backtick run that opens no fence, because its line holds another.
+_FALLBACK = r'(?:\A\ufeff)?`{3,}[^`\n]+`'
 
 #: A fence pair's body and closer, and the body of a fence its container ends
 #: first. Both have the same groups, so one action reads either.
@@ -1111,9 +1093,8 @@ _DESCRIPTION_COMMENT_FENCE = _CommentFence(
     r'^((?:\A\ufeff)?)([ \t]*)(:)( +)(%%%+)([^\n]*)(\n|\Z)')
 
 
-#: A fence info string a container fence may carry: a raw format, or a
-#: conforming code fence info string.
-_ANY_FENCE_INFO = _NO_INFO_TICK + r'(?= ?(?:' + _RAW_INFO + '|' + _FENCE_INFO + r')?[ \t]*$)'
+#: A container fence takes any info string that holds no backtick.
+_ANY_FENCE_INFO = _NO_INFO_TICK
 
 #: A fence on a list item's marker line, its closer at the item's content column.
 _ITEM_FENCE = _ContainerFence(
@@ -1245,7 +1226,7 @@ class _AttrsLineMatcher:
 
 
 #: A fallback opener line is paragraph text, its run a code span (carve#4807).
-_FALLBACK_LINE = re.compile(_FALLBACK.replace('(?:`{3,}|~{3,})', '(?:`{3,}(?!`)|~{3,}(?!~))', 1), re.M)
+_FALLBACK_LINE = re.compile(_FALLBACK, re.M)
 _MASK_AT = re.compile(r'\\|`|<|!?\[')
 _ESCAPE = re.compile(r'\\[!-/:-@\[-`{-~]')
 _TIGHT_LABELS = None
@@ -2350,13 +2331,8 @@ class _BaseCarveLexer(RegexLexer, metaclass=_ScanMeta):
             # fence its container ends first takes the lines up to there. So
             # every opener claims what it scans, and the search stays linear.
             #
-            # THE OPENER MUST CONFORM BEFORE IT CLAIMS A BODY. `_FENCE_INFO` is
-            # the guard, with the language recovery of `_RECOVERED_INFO`: any
-            # other info string is an INVALID-FENCE FALLBACK and opens nothing,
-            # so pairing on one would bury a paragraph the corpus renders. It is a lookahead rather than
-            # the capture groups themselves, so the groups stay the ones the
-            # lone-fence rules below use and the two readings of an opener line
-            # cannot drift apart.
+            # A line with a second backtick run opens no fence. Any other info
+            # string does, in the language it starts with.
             #
             # A raw block's `=FORMAT` routes the payload to that output format
             # verbatim. It is emitted as one token including the `=`, because
@@ -2369,14 +2345,13 @@ class _BaseCarveLexer(RegexLexer, metaclass=_ScanMeta):
                      using(this, state='infostring'), Text,
                      _BODY, Text, Punctuation, Text)),
             (_OwnLineFence(r'^((?:\A\ufeff)?)([ \t]*)((`|~)\4{2,})' + _NO_INFO_TICK
-             + r'(?= ?(?:' + _FENCE_INFO + r')?[ \t]*$|' + _RECOVERED_INFO + r')'
-             r'([ \t]*)([A-Za-z0-9_+#./-]+)?([^\n]*)(\n)'),
+             + r'([ \t]*)([A-Za-z0-9_+#./-]+)?([^\n]*)(\n)'),
              _fenced(6, Text, Text, Punctuation, None, Text, Name.Builtin,
                      using(this, state='infostring'), Text,
                      _BODY, Text, Punctuation, Text)),
 
-            # A FENCE LINE THIS LEXER DOES NOT PAIR: an opener whose info string
-            # falls back, or one with no line below it. It colours the
+            # A FENCE LINE THIS LEXER DOES NOT PAIR: an opener whose line holds
+            # another backtick, or one with no line below it. It colours the
             # delimiter run and its info string and claims nothing under it.
             #
             # A column-0 fallback is paragraph text whose run opens an inline
