@@ -177,6 +177,17 @@ def test_a_closing_pipe_in_a_code_span_closes_no_row(tail):
     assert not has(lex(f'| ``foo | {doubled}\n+ b |\n'), Punctuation.Table)
 
 
+@pytest.mark.parametrize('tail', [
+    '{k="`p|q`"}', ' {k="`|`"}', "{k='``|``'}", '{k="`"}{l="|`"}', '{k="|`p|q`"}', '{.x k="`|`"} %% note',
+])
+@pytest.mark.parametrize('before', ['', '- ', '> '])
+def test_a_pipe_between_backticks_in_a_row_attribute(before, tail):
+    tokens = lex(f'{before}| `a` | b |{tail}\n')
+    assert [value for token, value in tokens if token is Punctuation.Table] == ['|'] * 3
+    attribute = tail.split(' %%')[0].strip()
+    assert ''.join(value for token, value in tokens if token is Name.Attribute) == attribute
+
+
 def test_cell_padding_is_read_once():
     start = time.process_time()
     lex('|' + ' ' * 40000 + 'x|<|\n')

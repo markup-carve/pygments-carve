@@ -234,10 +234,14 @@ _OTHER_OPENER = (
 #: space, then a comment that holds no pipe (C2-B-167).
 _ROW_TAIL = r'(?: ?' + _ATTRS + r')?(?:[ \t]+%%[^|\n]*|[ \t]*)$'
 
+#: A pipe behind an odd number of backtick runs.
+_PIPE_AFTER_TICK = r'[^`\n]*`+(?:[^`\n]+`+[^`\n]+`+)*[^`\n]*\|'
+
 #: The rest of a table row: its content, its unescaped closing pipe and the tail.
 #: An odd number of backtick runs before the last pipe and one more after it put the
-#: pipe in a code span, so such a line is no row.
-_CLOSING_PIPE = r'(?![^`\n]*`+(?:[^`\n]+`+[^`\n]+`+)*[^`\n]*\|[^|`\n]*`[^|\n]*$)[^\n]*(?<!\\)(?:\\\\)*\|'
+#: pipe in a code span, so such a line is no row, unless that pipe is in the tail.
+_CLOSING_PIPE = (r'(?!(?=' + _PIPE_AFTER_TICK + r'(?=' + _ROW_TAIL + r')[^\n]*`)'
+                 + _PIPE_AFTER_TICK + r'[^|`\n]*`[^|\n]*$)[^\n]*(?<!\\)(?:\\\\)*\|')
 _ROW_END = _CLOSING_PIPE + _ROW_TAIL
 
 #: A line that ends an open paragraph. List markers, a caption and a lone `+`
