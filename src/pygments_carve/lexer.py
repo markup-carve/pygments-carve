@@ -200,7 +200,7 @@ rules['nested'].insert(0, (r'\A(?=' + DEFINITION[1:] + r')', old._silent, 'parag
 # Before the include directive, which would read `$name` as a path. Glued
 # attribute blocks are text: a use carries none.
 directive = next(n for n, rule in enumerate(inline) if r'(\{\{)([ \t]+)' in getattr(rule[0], 'pattern', ''))
-inline.insert(directive, (SNIPPET_USE + r'((?:' + old._ATTRS + r')*)',
+inline.insert(directive, (SNIPPET_USE + r'((?:' + old._ATTRS + r')?)',
                           bygroups(Punctuation, Text, Name.Variable, Text, Punctuation, Text)))
 
 # A term accepts plain following lines until its description or a blank line.
@@ -239,7 +239,7 @@ LEAF_LABEL = old._label(inner=r'`[^`\n]*`|[^\[\]\\\n]|\\.')
 rules['leaflabel'] = [(r'\[|\]', Punctuation)] + rules['rolebody'][2:]
 block.insert(block.index(old._BaseCarveLexer.tokens['block'][9]), (
     r'^(' + old._MARGIN + r')(::)(' + EXTENSION_NAME + r')(' + LEAF_LABEL + r')((?:'
-    + old._ATTRS + r')*)([ \t]*)$',
+    + old._ATTRS + r')?)([ \t]*)$',
     bygroups(Text, Punctuation, Name.Function, using(this, state='leaflabel'),
              Name.Attribute, Text)))
 
@@ -253,7 +253,7 @@ metadata_at = block.index(old._BaseCarveLexer.tokens['block'][9])
 block[metadata_at:metadata_at] = [
     (r'(?<=\n\n)^' + TYPED_BODY, bygroups(*TYPED_TOKENS)),
     (r'^([ \t]+\n)' + TYPED_BODY, bygroups(Text, *TYPED_TOKENS)),
-    (r'^((?:' + old._ATTRS + r'[ \t]*\n)+)' + TYPED_BODY, bygroups(Name.Attribute, *TYPED_TOKENS)),
+    (old._AttrsRun(r'^((?:' + old._ATTRS + r'[ \t]*\n)+)' + TYPED_BODY), bygroups(Name.Attribute, *TYPED_TOKENS)),
 ]
 
 # Ordered markers take a task box too (C2-B-046).
