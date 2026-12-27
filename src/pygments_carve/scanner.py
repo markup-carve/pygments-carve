@@ -212,6 +212,7 @@ _FENCE_PART = (
     r'|[A-Za-z][A-Za-z0-9_-]*)'
 )
 _FENCE_BLOCK = r'\{ *' + _FENCE_PART + r'(?: +' + _FENCE_PART + r')* *\}'
+_RAW_FORMAT = r'=[a-zA-Z][A-Za-z0-9_-]*'  # C2-B-225
 _NO_INFO_TICK = r'(?!`)(?![^\n]*`)'  # C2-B-118
 
 
@@ -673,11 +674,11 @@ _QUOTE_MARK = r'(?:[ \t]*>(?: |$))'
 @lru_cache(maxsize=256)
 def _fence_stops(char, width, column, depth):
     """Finds the lines that close a fence (group 1) or may end its container:
-    one without its quote markers, or one that starts left of ``column``."""
+    one without its quote markers (group 2), or one left of ``column``."""
     closer = r'[ \t]*(%s{%d,})[ \t]*$' % (re.escape(char), width)
     if depth:
         marks = _QUOTE_MARK + '{%d}' % depth
-        closer = marks + closer + '|(?!' + marks + ')'
+        closer = marks + closer + '|(?!' + marks + ')()'
         if column:
             closer += r'|(?! {%d})' % column
     elif column:
@@ -685,8 +686,9 @@ def _fence_stops(char, width, column, depth):
     return re.compile('^(?:' + closer + ')', re.M).finditer
 
 
-#: A `+` line that attaches the line below it to an item (C2-B-256).
-_PLUS_ATTACHES = re.compile(r'\+[ \t]*\n(?=[^ \t\n])')
+_REGION = (r'[ \t]*#(?:region[ \t]+[A-Za-z_][\w-]*|endregion(?:[ \t]+[A-Za-z_][\w-]*)?)[ \t]*$')
+#: A `+` line that attaches the line below it to an item (C2-B-244).
+_PLUS_ATTACHES = re.compile(r'\+[ \t]*\n(?:[ \t]*%%(?!%|' + _REGION + r')[^\n]*\n)*(?=[^ \t\n])(?!%%' + _REGION + ')', re.M)
 
 
 def _fence_end(text, at, run, column=0, depth=0, item=False):
@@ -702,11 +704,12 @@ def _fence_end(text, at, run, column=0, depth=0, item=False):
         inside = _indent(text, line) >= column
         if inside and found.group(1):
             return found.end(), True
-        if inside and not depth:
+        if inside and (not depth or found.group(2) is None):
             continue
         if depth:
             return line, False
-        attached = _PLUS_ATTACHES.match(text, line) if item else None
+        above = text.rfind('\n', 0, line - 1) + 1
+        attached = _PLUS_ATTACHES.match(text, line) if item and text[above:line].strip() else None
         if attached:
             return _fence_end(text, attached.end(), run)
         # Blank lines below an unclosed body are not its own.
@@ -725,28 +728,40 @@ def _indent(text, line):
 
 
 #: A comment-only line closes no container, but a region marker does (C2-B-137).
-_LINE_COMMENT = re.compile(
-    r'[ \t]*%%(?!%)(?![ \t]*#(?:region[ \t]+[A-Za-z_][\w-]*'
-    r'|endregion(?:[ \t]+[A-Za-z_][\w-]*)?)[ \t]*$)')
+_LINE_COMMENT = re.compile(r'[ \t]*%%(?!%|' + _REGION + ')')
+
+
+_ITEM_MARKER = re.compile(r'(?:[-*]|' + _ORDERED + r'|\.)(?:' + _ATTRS + r')?[ \t]+')
+
+
+def _content_column(line, column):
+    """The column of the content behind the list marker at ``column``."""
+    cols = _columns(line)
+    return cols[_ITEM_MARKER.match(line, cols.index(column)).end()]
 
 
 def _fence_column(text, line):
     """``(column, item)``: the least column a line needs to stay in the container
     that holds the fence opener on the line at ``line``, 0 in no container, and
-    whether that container is a list item.
+    whether the opener stands at an item's content column or right of it.
 
     A line past an item's, a description's or a note's marker is in it. The
     walk up to the marker is memoized like the one of `_owner_column`.
     """
     memo = _indexes(text).setdefault('fence-column', {})
     fenced = _indexes(text).setdefault('fenced', {})
-    limit, at, path, result = _indent(text, line), line, [], None
+    indent = _indent(text, line)
+    limit, at, path, result = indent, line, [], None
     while result is None:
         if not at or not limit:
-            result = 0, False
+            result = 0, None
             break
         if at in fenced:
-            at = fenced[at]
+            below = at
+            at, closed = fenced[at]
+            if not closed:
+                # The line below ended the fence and its container.
+                limit = min(limit, _indent(text, below))
             stop = text.index('\n', at)
         else:
             stop = at - 1
@@ -762,12 +777,14 @@ def _fence_column(text, line):
         held = [(column, kind) for column, kind in takewhile(lambda mark: mark[1] != 'quote', shape[1])
                 if column < limit]
         if held:
-            result = held[-1][0] + 1, held[-1][1] == 'item'
+            column, kind = held[-1]
+            result = column + 1, _content_column(text[at:stop], column) if kind == 'item' else None
         elif shape[1] or not _lazy(text, at):
             limit = min(limit, shape[0])
     for key in path:
         memo[key] = result
-    return result
+    column, content = result
+    return column, content is not None and indent >= content
 
 
 class _FenceScan(_ScanMatcher):
@@ -787,7 +804,7 @@ class _FenceScan(_ScanMatcher):
             return None
         end, closed = self.scan.end(text, opened)
         # `_fence_column` reads no markers in this body.
-        _indexes(text).setdefault('fenced', {})[end + 1 if closed else end] = pos
+        _indexes(text).setdefault('fenced', {})[end + 1 if closed else end] = pos, closed
         return (self.closed if closed else self.ended).fullmatch(text, pos, end)
 
 
@@ -1124,18 +1141,18 @@ _ANY_FENCE_INFO = _NO_INFO_TICK
 _ITEM_FENCE = _ContainerFence(
     r'^((?:\A\ufeff)?)([ \t]*)((?:[-*]|' + _ORDERED + r'|\.)(?:' + _ATTRS + r')?)'
     r'( +)((`|~)\6{2,})' + _ANY_FENCE_INFO
-    + r'( ?)(=[a-zA-Z][\w+.-]*|[a-zA-Z][\w+#.-]*)?([^\n]*)(\n)')
+    + r'( ?)(' + _RAW_FORMAT + r'|[a-zA-Z][\w+#.-]*)?([^\n]*)(\n)')
 
 #: The same on a description's `:` line.
 _DESCRIPTION_FENCE = _ContainerFence(
     r'^((?:\A\ufeff)?)([ \t]*)(:)'
     r'( +)((`|~)\6{2,})' + _ANY_FENCE_INFO
-    + r'( ?)(=[a-zA-Z][\w+.-]*|[a-zA-Z][\w+#.-]*)?([^\n]*)(\n)')
+    + r'( ?)(' + _RAW_FORMAT + r'|[a-zA-Z][\w+#.-]*)?([^\n]*)(\n)')
 
 #: A fence behind a quote marker; every line to its closer carries the marker.
 _QUOTED_FENCE = _ContainerFence(
     r'^((?:\A\ufeff)?)([ \t]*)((?:> )*>)( +)((`|~)\6{2,})' + _ANY_FENCE_INFO
-    + r'( ?)(=[a-zA-Z][\w+.-]*|[a-zA-Z][\w+#.-]*)?([^\n]*)(\n)', quoted=True)
+    + r'( ?)(' + _RAW_FORMAT + r'|[a-zA-Z][\w+#.-]*)?([^\n]*)(\n)', quoted=True)
 
 
 #: The tight inline constructs, shared by their rules and by `_masks`.
@@ -2364,7 +2381,7 @@ class _BaseCarveLexer(RegexLexer, metaclass=_ScanMeta):
             # the format word without its sigil is not the construct. Its tail
             # stays outside the format token used for delegation.
             (_OwnLineFence(r'^((?:\A\ufeff)?)([ \t]*)((`|~)\4{2,})' + _NO_INFO_TICK
-             + r'( ?)(=[a-zA-Z][\w+.-]*)([^\n]*)(\n)'),
+             + r'( ?)(' + _RAW_FORMAT + r')([^\n]*)(\n)'),
              _fenced(6, Text, Text, Punctuation, None, Text, Keyword.Type,
                      using(this, state='infostring'), Text,
                      _BODY, Text, Punctuation, Text)),
@@ -2380,7 +2397,7 @@ class _BaseCarveLexer(RegexLexer, metaclass=_ScanMeta):
             #
             # A column-0 fallback is paragraph text whose run opens an inline
             # code span, so the inline rules take it.
-            (r'^(?!' + _FALLBACK + r')(' + _MARGIN + r')(`{3,}|~{3,})([ \t]*)(=[a-zA-Z][\w+.-]*)',
+            (r'^(?!' + _FALLBACK + r')(' + _MARGIN + r')(`{3,}|~{3,})([ \t]*)(' + _RAW_FORMAT + r')',
              bygroups(Text, Punctuation, Text, Keyword.Type)),
             (r'^(?!' + _FALLBACK + r')(' + _MARGIN + r')(`{3,}|~{3,})([ \t]*)([a-zA-Z][\w+#.-]*)?([^\n]*)',
              bygroups(Text, Punctuation, Text, Name.Builtin,
@@ -2581,7 +2598,7 @@ class _BaseCarveLexer(RegexLexer, metaclass=_ScanMeta):
         # The language slot of a container fence, which may also be a raw
         # block's `=FORMAT`.
         'fencelang': [
-            (r'=[a-zA-Z][\w+.-]*', Keyword.Type),
+            (_RAW_FORMAT, Keyword.Type),
             (r'[^\n]+', Name.Builtin),
         ],
 

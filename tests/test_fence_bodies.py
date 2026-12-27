@@ -82,6 +82,7 @@ def test_unclosed_fence_ends_with_its_container(source):
     '- a\n\n  ```\n  foo\n+\n*x*\n  ```\n*after*\n',
     '- ```\n  foo\n+\n*x*\n  ```\n*after*\n',
     '- a\n  - b\n\n    ```\n    foo\n+\n*x*\n    ```\n*after*\n',
+    '- a\n\n  ```\n  foo\n+\n%% note\n*x*\n  ```\n*after*\n',
 ])
 def test_an_attached_line_stays_in_the_fence_of_an_item(source):
     assert '*x*' in code(source)
@@ -91,10 +92,23 @@ def test_an_attached_line_stays_in_the_fence_of_an_item(source):
 @pytest.mark.parametrize('source', [
     '- a\n\n  ```\n  foo\n+\n\n*x*\n',
     '- a\n\n  ```\n  foo\n+\n  *x*\n',
+    '- a\n\n  ```\n  foo\n\n+\n*x*\n',
+    '- a\n\n  ```\n  foo\n+\n%% #region r\n*x*\n',
+    '- a\n\n ```\n foo\n+\n*x*\n',
     ':: t\n: a\n\n  ```\n  foo\n+\n*x*\n',
 ])
 def test_a_plus_that_attaches_nothing_ends_the_fence(source):
     assert (Generic.Strong, 'x') in lex(source)
+
+
+def test_a_comment_line_that_ends_a_fence_ends_its_item():
+    source = '- a\n\n  ```\n%% note\n  ```\n*x*\n  ```\n*after*\n'
+    assert '*x*' in code(source)
+    assert (Generic.Strong, 'after') in lex(source)
+
+
+def test_a_tab_may_indent_a_quoted_line_in_an_item():
+    assert code('- a\n\n  > ```\n\t> *x*\n  > ```\n') == '*x*\n'
 
 
 @pytest.mark.parametrize('blank', ['', '\n'])
@@ -111,7 +125,7 @@ def test_a_language_follows_one_space_at_most(first, prefix):
         assert ((Number.Integer, '1') in tokens) is delegated
 
 
-@pytest.mark.parametrize('tail', ['~', ' extra', ' "t" [l]'])
+@pytest.mark.parametrize('tail', ['~', ' extra', ' "t" [l]', '+django', '.x'])
 def test_a_raw_fence_keeps_its_format_before_an_invalid_tail(tail):
     tokens = lex(f'```=html{tail}\n<b>x</b>\n```\n', delegate=True)
     assert (Keyword.Type, '=html') in tokens
