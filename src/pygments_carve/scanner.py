@@ -495,7 +495,7 @@ def _front_matter_end(text):
 
 
 #: The host line of a figure, with the caption line under it.
-_FIGURE_HOST = re.compile(r'(?:!\[[^\n]*\](?:\([^\n]*\)|\[[^\n]*\])|\$\$`[^\n]*`)(?:' + _ATTRS + r')*[ \t]*$')
+_FIGURE_HOST = re.compile(r'(?:!\[[^\n]*\](?:\([^\n]*\)|\[[^\n]*\])|\$\$`[^\n]*`)(?:' + _ATTRS + r')?[ \t]*$')
 _CAPTION_START = re.compile(r'\^[ \t]+[^ \t\n]')
 _TYPED_START = re.compile(r'--- ?[A-Za-z0-9]+[ \t]*$')
 _TYPED_END = re.compile(r'^---[ \t]*$', re.M)
@@ -511,7 +511,7 @@ def _line_states(text):
         return memo['line-states']
     memo['line-states'] = states = {}, {}
     at, size = _front_matter_end(text), len(text)
-    value = label = None
+    value = label = described = None
     host = fresh = False
     while at < size:
         if value is not None:
@@ -548,6 +548,12 @@ def _line_states(text):
                     label = found, columns[-1]
             elif columns:
                 value = found, columns[-1]
+                marker = body + len(text[body:content].rstrip()) - 1
+                described = _column(text, at, marker) if text[marker] == ':' else None
+            elif described is not None and value and found == value[0] and indent <= described and (
+                    text.startswith(':: ', content)):
+                # The next term of the list ends the description above it.
+                value, label = None, (found, indent)
             elif _CAPTION_START.match(text, content, stop) and (was_host or (value is None and not was_fresh)):
                 value, label = None, (found, indent)
             elif value is None and absorbed:
@@ -556,7 +562,7 @@ def _line_states(text):
                     label = found, indent
             elif value is None or found > value[0]:
                 host = value is None and _FIGURE_HOST.match(text, content, stop) is not None
-                value = found, _owner_column(text, at, indent, found, base)[0]
+                value, described = (found, _owner_column(text, at, indent, found, base)[0]), None
         at = stop + 1
     return states
 

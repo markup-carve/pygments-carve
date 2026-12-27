@@ -1,5 +1,7 @@
 """Which lines open a block and which are paragraph text."""
 
+import time
+
 import pytest
 from pygments.token import Generic, Name, Number, Punctuation
 
@@ -150,3 +152,15 @@ def test_a_term_continues_on_any_deeper_line(line):
 ])
 def test_a_term_ends_at_another_block(source):
     assert not any(token is Generic.Subheading for token, _ in lex(source))
+
+
+def test_a_second_term_continues_on_a_deeper_line():
+    tokens = lex(':: first\n: a\n:: second\n  more\n: b\n')
+    assert (Generic.Subheading, '  more') in tokens
+    assert [value for token, value in tokens if token is Punctuation] == ['::', ':', '::', ':']
+
+
+def test_a_run_of_blocks_behind_an_image_is_read_once():
+    start = time.process_time()
+    lex('![a](b)' + '{.x}' * 2000 + ' and more\n')
+    assert time.process_time() - start < 2
