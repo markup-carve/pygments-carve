@@ -218,9 +218,7 @@ _ORDERED = r'(?:' + _ORDERED_ONE + '|' + _ORDERED_TWO + r')'
 _DOT = r'\.(?!(?:' + _ATTRS + r')? +\. )'
 
 #: A run of block markers a line may carry before its content: bullets, ordered
-#: markers and quote markers, in any nesting. A definition written after one is
-#: still a definition (`- [t]: /t`), so the definition rules take this prefix
-#: rather than losing the line to the marker rules below them.
+#: markers and quote markers, in any nesting.
 _MARKER_RUN = (
     r'(?:(?:>+|(?:' + _ORDERED + r'|[-*.])(?:' + _ATTRS + r')?)[ \t]+)*'
 )
@@ -402,9 +400,8 @@ def _closers(text, rex, masked=False):
     """``(starts, ends)`` of every match of ``rex`` in ``text``, overlaps included.
 
     ``masked`` drops a match that starts inside an escape, a code span, a link
-    or an autolink: `_masks` says why. ``'braced'`` keeps a match after an
-    unclosed backtick run, ``'critic'`` does not, and ``'bare'`` also drops a
-    match inside a braced span (`_braced_pairs`).
+    or an autolink: `_masks` says why. ``'bare'`` also drops a match inside a
+    braced span (`_braced_pairs`).
     """
     found = _indexes(text)
     key = (rex, masked)
@@ -415,7 +412,7 @@ def _closers(text, rex, masked=False):
             if masked == 'bare':
                 spans = iter(_bare_masks(text))
             else:
-                spans = zip(*_masks(text, masked == 'critic'))
+                spans = zip(*_masks(text))
             current = next(spans, None)
         for m in rex.finditer(text):
             at = m.start()
@@ -718,23 +715,15 @@ class _CodeScan(_ScanMatcher):
 
     The runs are indexed by width once per document. The opener is a whole run
     too, so a run that finds no closer is never retried from inside itself.
-    With ``unclosed`` a run with no partner runs to the end of its reach, which
-    is how the engine reads one in a paragraph.
     """
 
     def end(self, text, opened):
-        scan = self.scan
-        at = opened.end()
-        close = _code_close(text, at, len(opened.group(opened.re.groups)), scan.reach)
-        if close is None and scan.unclosed:
-            return _limit(text, at, scan.reach)
-        return close
+        return _code_close(text, opened.end(), len(opened.group(opened.re.groups)), self.scan.reach)
 
 
 class _Code(_Scan):
-    def __init__(self, opener, rest, reach='line', unclosed=False):
+    def __init__(self, opener, rest, reach='line'):
         super().__init__(opener, rest, (), reach=reach)
-        self.unclosed = unclosed
 
     def matcher(self, flags):
         return _CodeScan(self, flags)
@@ -918,6 +907,88 @@ class _ContainerFence(_Scan):
             return _fence_end(text, opened.end(), opened.group(5), column, opened.group(3).count('>'))
         column = _column(text, opened.start(2), opened.start(3)) + 1
         return _fence_end(text, opened.end(), opened.group(5), column, item=opened.group(3) != ':')
+
+
+_TARGET_PART = re.compile(r'\\[()\\]|[() \t\n]')
+_LINK_TITLE = re.compile(r' (?:"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\') *\)')
+
+
+def _targets(text):
+    """The end of the link destination, title included, that each `(` in
+    ``text`` would open (C2-I-066). Its parentheses balance and it holds no
+    space. Paired in one pass, so a line of openers stays linear."""
+    found = _indexes(text)
+    ends = found.get('target')
+    if ends is None:
+        ends, opened = found.setdefault('target', {}), []
+        for part in _TARGET_PART.finditer(text):
+            char = part.group()
+            if char == '(':
+                opened.append(part.start())
+            elif char == ')' and opened:
+                ends[opened.pop()] = part.end()
+            elif char.isspace() and opened:
+                title = _LINK_TITLE.match(text, part.start())
+                if title:
+                    ends[opened[-1]] = title.end()
+                opened = []
+    return ends
+
+
+class _TargetScan(_ScanMatcher):
+
+    def end(self, text, opened):
+        return _targets(text).get(opened.end() - 1)
+
+
+class _Target(_Scan):
+    """A link or image with an inline destination."""
+
+    def __init__(self, opener, rest):
+        super().__init__(opener, rest, ())
+
+    def matcher(self, flags):
+        return _TargetScan(self, flags)
+
+
+_NOTE_PART = re.compile(r'\\[\s\S]|\[\^|\]|(?<!\S)%%')
+
+
+def _note_ends(text):
+    """The end of the footnote label each `[^` in ``text`` would open: past the
+    next unescaped `]` with no comment before it. Found in one pass."""
+    found = _indexes(text)
+    ends = found.get('note')
+    if ends is None:
+        ends, opened = found.setdefault('note', {}), []
+        for part in _NOTE_PART.finditer(text):
+            if part.group() == '[^':
+                opened.append(part.end())
+            elif part.group()[0] != '\\':
+                if part.group() == ']':
+                    ends.update(dict.fromkeys(opened, part.end()))
+                opened = []
+    return ends
+
+
+class _NoteRefScan(_ScanMatcher):
+
+    def end(self, text, opened):
+        end = _note_ends(text).get(opened.end())
+        return end if end and end <= _block_end(text, opened.end()) else None
+
+
+class _NoteRef(_Scan):
+    """A footnote reference, whose label may wrap (C2-I-055).
+
+    One whose label holds a `[` has no definition, and is text as a whole.
+    """
+
+    def __init__(self, opener, rest):
+        super().__init__(opener, rest, ())
+
+    def matcher(self, flags):
+        return _NoteRefScan(self, flags)
 
 
 #: A list marker and the spaces after it, with the task box one marker space on.
@@ -1231,11 +1302,11 @@ _QUOTED_FENCE = _ContainerFence(
 
 
 #: The tight inline constructs, shared by their rules and by `_masks`.
-_FOOTNOTE_REF = _Scan(r'(\[\^)', r'([^\]\n]+)(\])', r'\]', stop=True)
+_FOOTNOTE_REF = _NoteRef(r'(\[\^)', r'(?=\s*[^\s\]])([\s\S]+)(\])')
 _CITATION = _Scan(r'(\[)(?=\+?@)', r'(\+?@[^\]\n]+)(\])', r'\]', stop=True)
-_IMAGE = _Scan(r'(!' + _LABEL + r')(\()', r'([^)\n]*)(\))', r'\)', stop=True)
+_IMAGE = _Target(r'(!' + _LABEL + r')(\()', r'([^\n]*)(\))')
 _IMAGE_REF = r'(!' + _LABEL + r')(' + _LABEL + r')'
-_LINK = _Scan(r'(' + _LABEL + r')(\()', r'([^)\n]*)(\))', r'\)', stop=True)
+_LINK = _Target(r'(' + _LABEL + r')(\()', r'([^\n]*)(\))')
 _LINK_REF = r'(' + _LABEL + r')(' + _LABEL + r')'
 #: An inline attribute block until `get_tokens_unprocessed` has seen what
 #: precedes it; never emitted.
@@ -1386,6 +1457,86 @@ class _LabelLineMatcher(_AttrsRunMatcher):
         return found if _continues(text, pos + width, found.end(), depth, column, label) else None
 
 
+_DIV_LINE = re.compile(r'^(`{3,}(?=[^`\n]*$)|~{3,}(?=[^`\n]*$)|%{3,}|:{3,}(?=[ \t\w]|$))([^\n]*)$', re.M)
+
+
+def _in_div(text, line):
+    """Whether the column-0 line at ``line`` is inside a container div."""
+    found = _indexes(text)
+    changes = found.get('div')
+    if changes is None:
+        at, inside, open_divs, fence = [0], [False], [], None
+        for m in _DIV_LINE.finditer(text, _front_matter_end(text)):
+            run, bare = m.group(1), not m.group(2).strip()
+            if fence:
+                if bare and run.startswith(fence):
+                    fence = None
+            elif run[0] != ':':
+                fence = run
+            else:
+                if bare and open_divs and len(run) >= open_divs[-1]:
+                    open_divs.pop()
+                else:
+                    open_divs.append(len(run))
+                at.append(m.end())
+                inside.append(bool(open_divs))
+        changes = found['div'] = (at, inside)
+    return changes[1][bisect.bisect_right(changes[0], line) - 1]
+
+
+_NOTE_DEFINITION = re.compile(r'\ufeff?\[\^(?:\\.|[^\[\]\\\n])+\]: ')
+_CAPTION_LINE = re.compile(r'[ \t]*\^[ \t]')
+
+
+def _absorbed(text, line):
+    """Whether the column-0 line at ``line`` continues a paragraph other than a
+    footnote's: a definition ends the footnote above it, but no other
+    paragraph."""
+    memo = _indexes(text).setdefault('absorbed', {})
+    path = []
+    while line not in memo:
+        path.append(line)
+        if line == 0 or _open_paragraph(text, line) is None:
+            # Indented, it opens its container's paragraph, not the root's.
+            root = line
+            while root and text[root] in ' \t\n':
+                root = text.rfind('\n', 0, root - 1) + 1
+            memo[line] = root != line and not _NOTE_DEFINITION.match(text, root)
+            break
+        above = text.rfind('\n', 0, line - 1) + 1
+        if _CAPTION_LINE.match(text, above):
+            host = text.rfind('\n', 0, max(above - 1, 0)) + 1
+            hosted = _open_paragraph(text, above) is None and text[host:above].strip()
+            if hosted or (text.startswith(('![', '$$`'), host) and _open_paragraph(text, host) is None):
+                memo[line] = False
+                break
+        elif text[above] not in ' \t\n' and not _NOTE_DEFINITION.match(text, above) and (
+                _open_paragraph(text, above) is None):
+            memo[line] = True
+            break
+        elif _NOTE_DEFINITION.match(text, above) and _open_paragraph(text, above) is None:
+            memo[line] = False
+            break
+        line = above
+    for at in path:
+        memo[at] = memo[line]
+    return memo[line]
+
+
+class _Definition(_AttrsRun):
+    """A definition, which only a line outside every container can hold."""
+
+    def matcher(self, flags):
+        return _DefinitionMatcher(self.pattern, flags)
+
+
+class _DefinitionMatcher(_AttrsRunMatcher):
+
+    def match(self, text, pos=0):
+        found = self.full(text, pos)
+        return None if not found or _in_div(text, pos) or _absorbed(text, pos) else found
+
+
 class _SpanAttrs(_AttrsRun):
     """An attribute block, tried only where a brace closes on the line, so a
     line of unclosed braces is not read once from each."""
@@ -1440,7 +1591,7 @@ def _tight_labels():
     return _TIGHT_LABELS
 
 
-def _tight(text, at, unclosed):
+def _tight(text, at):
     """``(start, end)`` of the tight construct starting at ``at``, or None."""
     char = text[at]
     if char == '\\':
@@ -1459,9 +1610,7 @@ def _tight(text, at, unclosed):
             # A fence line, which the block rules read; it is not a code span.
             # A fallback line is paragraph text, and its closed run a code span.
             return None
-        if close is None:
-            return (at, _block_end(text, end)) if unclosed else None
-        return at, close
+        return None if close is None else (at, close)
     images, links, angles = _tight_labels()
     if char == '<':
         tried = angles
@@ -1481,7 +1630,7 @@ def _tight(text, at, unclosed):
     return None
 
 
-def _masks(text, unclosed):
+def _masks(text):
     """``(starts, ends)`` of every construct a delimiter inside cannot close.
 
     An escaped delimiter is literal, and a code span, a link, an image, a
@@ -1489,27 +1638,22 @@ def _masks(text, unclosed):
     `*a [b*](u)` as a literal `*a` and a link, `{=a \\=} b=}` as one mark, and
     `*a `b*` c*` as one strong holding a code span. Found once per document,
     left to right, so a construct inside another one is not a second mask.
-
-    A backtick run with no partner masks the rest of its block from a BARE
-    closer (``unclosed``), because the run reaches the end of its paragraph:
-    `*a ` b*` is a literal `*a` and a code span. A braced closer still closes
-    over it, `{*`a*}` being a strong holding an unclosed code span (corpus 12).
+    A backtick run with no partner is text and masks nothing.
     """
     found = _indexes(text)
-    key = ('mask', unclosed)
-    hit = found.get(key)
+    hit = found.get('mask')
     if hit is None:
         starts, ends = [], []
         reach = 0
         for m in _MASK_AT.finditer(text):
             if m.start() < reach:
                 continue
-            span = _tight(text, m.start(), unclosed)
+            span = _tight(text, m.start())
             if span:
                 starts.append(span[0])
                 ends.append(span[1])
                 reach = span[1]
-        hit = found[key] = (starts, ends)
+        hit = found['mask'] = (starts, ends)
     return hit
 
 
@@ -1534,7 +1678,7 @@ def _braced_pairs(text):
     hit = found.get('braced')
     if hit is not None:
         return hit
-    mask_starts, mask_ends = _masks(text, False)
+    mask_starts, mask_ends = _masks(text)
     notes = _comment_spans(text)
     note_starts = [start for start, _ in notes]
 
@@ -1589,9 +1733,9 @@ def _comment_spans(text):
     The braced en dash `{--}` is here too: it is one token, neither an opener
     nor a closer.
     """
-    mask_starts, mask_ends = _masks(text, False)
+    mask_starts, mask_ends = _masks(text)
     spans, reach = [], 0
-    for m in re.finditer(r'\{--\}|\{[#%]' + _WHOLE + r'|%%', text):
+    for m in re.finditer(r'\{--\}|\{[#%]' + _WHOLE + r'|(?<!\S)%%', text):
         at = m.start()
         if at < reach:
             continue
@@ -1621,7 +1765,7 @@ def _bare_masks(text):
     found = _indexes(text)
     hit = found.get('baremask')
     if hit is None:
-        spans = list(zip(*_masks(text, True)))
+        spans = list(zip(*_masks(text)))
         spans += _braced_pairs(text).items()
         hit = found['baremask'] = sorted(spans)
     return hit
@@ -1761,6 +1905,18 @@ def _delegated(language, quote):
     return action
 
 
+class _Settled(str):
+    """Token text from a Carve document inside a fence, which has read its own
+    footnotes and tables."""
+
+
+def _settled(action):
+    def settle(lexer, match, ctx=None):
+        for index, token, value in action(lexer, match, ctx):
+            yield index, token, _Settled(value)
+    return settle
+
+
 def _fenced(lang, *actions):
     """``bygroups(*actions)``, with the body read by the language named in
     group ``lang`` when Pygments knows it, as Pygments' own Markdown lexer
@@ -1775,9 +1931,11 @@ def _fenced(lang, *actions):
         quote = match.group(3) if _QUOTED_BODY in actions else None
         if language is None and not quote:
             return verbatim(lexer, match)
+        body = _delegated(language, quote)
+        if isinstance(language, _BaseCarveLexer):
+            body = _settled(body)
         return bygroups(*[
-            _delegated(language, quote)
-            if part is _BODY or part is _QUOTED_BODY else part
+            body if part is _BODY or part is _QUOTED_BODY else part
             for part in actions])(lexer, match)
     return action
 
@@ -2331,42 +2489,21 @@ _ATTRS_BLOCK = re.compile(_SPAN_ATTRS)
 _AUTOLINK_SPAN = re.compile(r'(?:' + _AUTOLINK_BODY + r')>')
 
 
-def _paren_pairs(text, start, end):
-    """Each unescaped `(` between `start` and `end` mapped to the `)` closing it on its line."""
-    pairs = {}
-    opened = []
-    for m in re.finditer(r'[()\n]', text[start:end]):
-        at = start + m.start()
-        c = m.group()
-        if c == '\n':
-            opened = []
-        elif _escaped(text, at):
-            continue
-        elif c == '(':
-            opened.append(at)
-        elif opened:
-            pairs[opened.pop()] = at
-    return pairs
-
-
 def _bracket_closers(text, start, end):
     """Which `]` and `)` between `start` and `end` may take an attribute block.
 
     Only a span, link or image closer takes one. A `]` closes the nearest open
     unescaped `[` of its paragraph, which may sit on an earlier line; a `]`
-    that closes none is text. A `)` must close a link destination on its own
-    line, so its `(` follows such a `]` that closes no inline footnote or
-    extension. Code spans, comments, destinations, autolinks and attribute
+    that closes none is text. A `)` must close a link destination, so its `(`
+    follows such a `]` that closes no inline footnote or extension. Code spans, comments, destinations, autolinks and attribute
     blocks are opaque.
     Linear in the paragraph however many blocks it holds.
     """
     closers = {}
     brackets = []
-    parens = []
     notes = set()
-    line = start
     skips = _code_spans(text, start, end)
-    destinations = _paren_pairs(text, start, end)
+    targets = _targets(text)
     comment_end = -1
     i = start
     while i < end:
@@ -2375,14 +2512,10 @@ def _bracket_closers(text, start, end):
             i = skips[i]
             continue
         i += 1
-        if c == '\n':
-            parens = []
-            line = i
-            continue
         if c not in '[]()%{<' or _escaped(text, i - 1):
             continue
         if c == '%':
-            if text.startswith('%', i):
+            if text.startswith('%', i) and (i == 1 or text[i - 2].isspace()):
                 i = text.find('\n', i)
                 i = end if i < 0 or i > end else i
             continue
@@ -2403,10 +2536,10 @@ def _bracket_closers(text, start, end):
                 i = link.end()
             continue
         if c == '(' and closers.get(i - 2) and text[i - 2] == ']' and i - 2 not in notes:
-            close = destinations.get(i - 1)
+            close = targets.get(i - 1)
             if close is not None:
-                closers[close] = True
-                i = close + 1
+                closers[close - 1] = True
+                i = close
                 continue
         if c == '[':
             brackets.append(i - 1)
@@ -2416,13 +2549,7 @@ def _bracket_closers(text, start, end):
                 notes.add(i - 1)
             if brackets:
                 brackets.pop()
-        elif c == '(':
-            parens.append(i - 1)
-        elif parens:
-            o = parens.pop()
-            closers[i - 1] = (o > line and closers.get(o - 1, False) and text[o - 1] == ']'
-                              and o - 1 not in notes)
-        else:
+        elif c == ')':
             closers[i - 1] = False
     return closers
 
@@ -2487,12 +2614,12 @@ class _BaseCarveLexer(RegexLexer, metaclass=_ScanMeta):
         # whole document shows the definitions, so sub-lexed runs skip this.
         tokens = list(tokens)
         defined = {' '.join(tokens[n + 1][2].split()) for n in range(len(tokens) - 2)
-                   if tokens[n][1] is Punctuation and tokens[n][2] == '[^'
+                   if tokens[n][1] is Punctuation and tokens[n][2] == '[^' and type(tokens[n][2]) is str
                    and tokens[n + 1][1] is Name.Label
                    and tokens[n + 2][1] is Punctuation and tokens[n + 2][2] == ']:'}
         glued = -1
         for n, (index, token, value) in enumerate(tokens):
-            if (token is Punctuation and value == '[^' and n + 2 < len(tokens)
+            if (token is Punctuation and value == '[^' and type(value) is str and n + 2 < len(tokens)
                     and tokens[n + 1][1] is Name.Label
                     and tokens[n + 2][1] is Punctuation and tokens[n + 2][2] == ']'
                     and ' '.join(tokens[n + 1][2].split()) not in defined):
@@ -2553,7 +2680,7 @@ class _BaseCarveLexer(RegexLexer, metaclass=_ScanMeta):
                     attached = (any(previous in end for end in _ELEMENT_ENDS)
                                 and not before.isspace())
                 token = Name.Attribute if attached else Text
-            elif whole and (token is Operator.Table.Colspan or token is Operator.Table.Rowspan):
+            elif whole and type(value) is str and (token is Operator.Table.Colspan or token is Operator.Table.Rowspan):
                 # The row above decides whether a mark merges cells, and only
                 # the whole document shows it. One that merges none is text.
                 if marks is None:
@@ -2697,25 +2824,22 @@ class _BaseCarveLexer(RegexLexer, metaclass=_ScanMeta):
             # because `inline` has no pop rule - `block` includes it, so a pop
             # there would pop the root state - and an unpopped body swallows
             # every block construct in the rest of the document.
-            (r'^(' + _MARGIN + r')(' + _MARKER_RUN + r')(\[\^)([^\]\n]+)(\]:)( )(?![ \t]*$)(?! *%%%)',
-             bygroups(Text, using(this, state='markerrun'), Punctuation, Name.Label,
-                      Punctuation, Text), 'defbody'),
-            # An abbreviation is defined in every container, with document
-            # scope (CARVE-P12-026), so `- *[HTML]: ...` defines it too.
-            (r'^(' + _MARGIN + r')(' + _MARKER_RUN + r')(\*\[)([A-Za-z0-9]+)(\]:)( )(?![ \t]*$)',
-             bygroups(Text, using(this, state='markerrun'), Punctuation, Name.Entity,
-                      Punctuation, Text), 'defbody'),
+            (_Definition(r'^((?:\A\ufeff)?)(\[\^)(?=[^\]\n]*[^\s\]])((?:\\.|[^\[\]\\\n])+)(\]:)( )(?![ \t]*$)(?! *%%%)'),
+             bygroups(Text, Punctuation, Name.Label, Punctuation, Text), 'defbody'),
+            # An abbreviation, and a link reference below it, also only at
+            # column 0 outside every container and open paragraph.
+            (_Definition(r'^((?:\A\ufeff)?)(\*\[)([A-Za-z0-9]+)(\]:)( )(?![ \t]*$)'),
+             bygroups(Text, Punctuation, Name.Entity, Punctuation, Text), 'defbody'),
             # A link reference definition only where the line COMPLETES the
             # production: a title and an attribute block each behind exactly one
             # space, then only trailing spaces or tabs, so `[a]: /u zzz` and
             # `[a]: /u  "T"` are paragraphs (CARVE-P3-005). A label may not
             # start with `@` (CARVE-P3-003).
-            (r'^(' + _MARGIN + r')(' + _MARKER_RUN + r')(\[)(?!@)(?!\^[^\]\n]+\]: +%%%)([^\]\n]+)(\]:)'
+            (_Definition(r'^((?:\A\ufeff)?)(\[)(?![@^])([^\]\n]+)(\]:)'
              r'( [' + _LINE_SPACE + r']*)([^' + _WHITE_SPACE + r']+)'
              r'(?:( )(?:("(?:\\"|[^"\n])*")|(\'(?:\\\'|[^\'\n])*\')))?'
-             r'(?:( )(' + _ATTRS_ONE + r'))?([ \t]*)$',
-             bygroups(Text, using(this, state='markerrun'), Punctuation, Name.Label,
-                      Punctuation, Text, Name.Tag, Text, String.Double, String.Single,
+             r'(?:( )(' + _ATTRS_ONE + r'))?([ \t]*)$'),
+             bygroups(Text, Punctuation, Name.Label, Punctuation, Text, Name.Tag, Text, String.Double, String.Single,
                       Text, Name.Attribute, Text)),
 
             # A definition-list term. Its `:` descriptions are scoped only in
@@ -2858,7 +2982,6 @@ class _BaseCarveLexer(RegexLexer, metaclass=_ScanMeta):
 
         'heading': [
             (r'$', Text, '#pop'),
-            include('lineverbatim'),
             include('inlinecontent'),
             (_plain_run(), Generic.Heading),
             (r'[^\n]', Generic.Heading),
@@ -2866,7 +2989,6 @@ class _BaseCarveLexer(RegexLexer, metaclass=_ScanMeta):
 
         'quoteline': [
             (r'$', Text, '#pop'),
-            include('lineverbatim'),
             include('inlinecontent'),
             (_plain_run(), Generic.Emph),
             (r'[^\n]', Generic.Emph),
@@ -2874,7 +2996,6 @@ class _BaseCarveLexer(RegexLexer, metaclass=_ScanMeta):
 
         'caption': [
             (r'$', Text, '#pop'),
-            include('lineverbatim'),
             include('inlinecontent'),
             (_plain_run(), Generic.Subheading.Caption),
             (r'[^\n]', Generic.Subheading.Caption),
@@ -2957,15 +3078,14 @@ class _BaseCarveLexer(RegexLexer, metaclass=_ScanMeta):
         ],
 
         'opencode': [
-            # A code span in a paragraph closes on a later line of it, and a
-            # run with no partner runs to the paragraph's end: the engine reads
-            # `x `a` `b` as two spans, the second to the end. The one-line
-            # forms in `inlinecontent` come first and keep their own families.
-            (_Code(r'(!)(`+)(?!`)', r'([\s\S]*?)(\2)?', reach='paragraph', unclosed=True),
+            # A code span in a paragraph may close on a later line of it. A run
+            # with no partner is text. The one-line forms in `inlinecontent`
+            # come first and keep their own families.
+            (_Code(r'(!)(`+)(?!`)', r'([\s\S]*?)(\2)', reach='paragraph'),
              bygroups(Operator, Punctuation, Literal, Punctuation)),
-            (_Code(r'(\$\$?)(`+)(?!`)', r'([\s\S]*?)(\2)?', reach='paragraph', unclosed=True),
+            (_Code(r'(\$\$?)(`+)(?!`)', r'([\s\S]*?)(\2)', reach='paragraph'),
              bygroups(Operator, Punctuation, String.Other, Punctuation)),
-            (_Code(r'(?<!`)(`+)(?!`)', r'([\s\S]*?)(\1)?', reach='paragraph', unclosed=True),
+            (_Code(r'(?<!`)(`+)(?!`)', r'([\s\S]*?)(\1)', reach='paragraph'),
              bygroups(Punctuation, String.Backtick, Punctuation)),
         ],
 
@@ -3015,15 +3135,6 @@ class _BaseCarveLexer(RegexLexer, metaclass=_ScanMeta):
         'forceddeleted': [(r'~', Generic.Deleted), include('deleted')],
         'forcedinserted': [(r'=', Generic.Inserted), include('inserted')],
 
-        'lineverbatim': [
-            (r'(!)(`+)(?!`)((?:(?!(?<!`)\2(?!`))[^\n])*)((?<!`)\2(?!`)|$)',
-             bygroups(Operator, Punctuation, Literal, Punctuation)),
-            (r'(\$\$?)(`+)(?!`)((?:(?!(?<!`)\2(?!`))[^\n])*)((?<!`)\2(?!`)|$)',
-             bygroups(Operator, Punctuation, String.Other, Punctuation)),
-            (r'(`+)(?!`)((?:(?!(?<!`)\1(?!`))[^\n])*)((?<!`)\1(?!`)|$)',
-             bygroups(Punctuation, String.Backtick, Punctuation)),
-        ],
-
         'inlinecontent': [
             # An escape wins over every delimiter that follows it. A backslash
             # at END OF LINE escapes nothing - it is a hard break, and needs its
@@ -3031,8 +3142,8 @@ class _BaseCarveLexer(RegexLexer, metaclass=_ScanMeta):
             (r'\\(?=\n|$)', String.Escape),
             (r'\\[!-/:-@\[-`{-~]', String.Escape),
 
-            # A trailing comment runs to end of line from anywhere on it.
-            (r'(%%)([^\n]*)$', bygroups(Comment.Preproc, Comment)),
+            # A trailing comment starts the text or follows a space.
+            (r'(?<!\S)(%%)([^\n]*)$', bygroups(Comment.Preproc, Comment)),
 
             # Verbatim families first: nothing inside them is markup. A span
             # opens on a whole backtick run and closes on the next run of
@@ -3130,7 +3241,8 @@ class _BaseCarveLexer(RegexLexer, metaclass=_ScanMeta):
             # spelled here as `(?<![\w<d>])` before the opener, `(?!<d>)` after
             # it, and `(?![^\W_])` after the closer - `\w` being alnum and `_`
             # together, and `[^\W_]` alnum alone, because a `_` AFTER a closer
-            # is allowed and one BEFORE an opener is not. The two inner
+            # is allowed and one BEFORE an opener is not. A run of two or more
+            # closes nothing: `*x** b*` closes at the last `*`. The two inner
             # non-space boundaries were already there, in the `\S` at each end
             # of the content.
             #
@@ -3153,16 +3265,16 @@ class _BaseCarveLexer(RegexLexer, metaclass=_ScanMeta):
             # after the opener or before the closer leaves an italic holding
             # literal asterisks: `a /* b */ c` is `<em>* b *</em>`.
             (_Scan(r'(?<![\w/])(/\*)(?!\s)' + _WHOLE, r'([\s\S]+?)(?<!\s)(\*/)(?![^\W_])' + _WHOLE,
-                   r'(?<!\s)\*/(?![^\W_])' + _WHOLE, least=1, masked='bare', reach='block'),
+                   r'(?<![\s*])\*/(?![^\W_])' + _WHOLE, least=1, masked='bare', reach='block'),
              bygroups(Punctuation, using(this, state='strong'), Punctuation)),
             (_Scan(r'(?<![\w*])(\*/)' + _WHOLE, r'([\s\S]+?)(/\*)(?![^\W_])' + _WHOLE, r'/\*(?![^\W_])' + _WHOLE,
                    least=1, masked='bare', reach='block'),
              bygroups(Punctuation, using(this, state='strong'), Punctuation)),
             (_Scan(r'(?<![\w*])(\*)(?!\*)' + _WHOLE, r'(\S(?:[\s\S]*?\S)?)(\*)(?![^\W_])' + _WHOLE,
-                   r'(?<=\S)\*(?![^\W_])' + _WHOLE, least=1, masked='bare', reach='block', own='*'),
+                   r'(?<=\S)(?<!(?<!\\)\*)\*(?!\*)(?![^\W_])' + _WHOLE, least=1, masked='bare', reach='block', own='*'),
              bygroups(Punctuation, using(this, state='strong'), Punctuation)),
             (_Scan(r'(?<![\w/])(/)(?!/)' + _WHOLE, r'(\S(?:[\s\S]*?\S)?)(/)(?![^\W_])' + _WHOLE,
-                   r'(?<=\S)/(?![^\W_])' + _WHOLE, least=1, masked='bare', reach='block', own='/'),
+                   r'(?<=\S)(?<!(?<!\\)/)/(?!/)(?![^\W_])' + _WHOLE, least=1, masked='bare', reach='block', own='/'),
              bygroups(Punctuation, using(this, state='emph'), Punctuation)),
             (_Scan(r'(?<![\w/])(_)(?!_)' + _WHOLE, r'(\S(?:[\s\S]*?\S)?)(_)(?![^\W_])' + _WHOLE,
                    r'(?<=\S)_(?![^\W_])' + _WHOLE, least=1, masked='bare', reach='block', own='_'),
