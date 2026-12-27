@@ -44,7 +44,8 @@ def test_shared_grammar_cases_cite_the_pinned_spec():
     for row in shared:
         path, _, clause = row['source'].partition('#')
         source = ROOT / path
-        assert source.is_file(), row['id']
+        # The clause cases are a directory on the specification's main branch.
+        assert source.is_file() or source.with_suffix('').is_dir(), row['id']
         if clause:
             assert clause in source.read_text(), row['id']
         else:

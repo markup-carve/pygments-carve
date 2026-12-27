@@ -52,7 +52,17 @@ def test_list_marker_takes_a_glued_run():
 
 def test_reference_definition_needs_a_valid_block():
     assert (Name.Attribute, '{.b}') in lex('[a]: /u {.b}\n')
-    assert (Name.Label, 'a') not in lex('[a]: /u {.b.c}\n')
+    for attrs in ('{.b.c}', '{.b}{.c}', '{}'):
+        assert (Name.Label, 'a') not in lex(f'[a]: /u {attrs}\n')
+
+
+def test_leaf_extension_takes_an_empty_block():
+    assert (Name.Function, 'a') in lex('::a[x *y*]{}\n')
+
+
+@pytest.mark.parametrize('attrs', ['{}', '{}{.a}', '{.a}{}'])
+def test_snippet_use_takes_no_attributes(attrs):
+    assert not any(token in Name.Attribute for token, _ in lex(f'x {{{{ $n }}}}{attrs}\n'))
 
 
 @pytest.mark.parametrize('run', ['{.a}\n', '{.a}{.b}\n', '{.a}\n{.b} \n{_k=v}\n'])
@@ -62,10 +72,14 @@ def test_typed_metadata_below_an_attribute_run(run):
     assert (Keyword.Type, 'yaml') in tokens
 
 
+def test_typed_metadata_below_an_indented_attribute_line():
+    assert (Keyword.Type, 'yaml') in lex(' {.a}\n{.b}\n---yaml\na: b\n---\n')
+
+
 def test_attribute_run_is_scanned_once(monkeypatch):
     from pygments_carve import scanner
 
-    rule = next(match for match, *_ in CarveLexer._tokens['block']
+    rule = next(match for match, *_ in CarveLexer()._tokens['block']
                 if isinstance(getattr(match, '__self__', None), scanner._AttrsRunMatcher)).__self__
     calls = []
     full = rule.full

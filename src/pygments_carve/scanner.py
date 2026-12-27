@@ -1248,7 +1248,7 @@ class _AttrsRunMatcher:
         if not text.startswith('{', pos):
             return None
         above = text.rfind('\n', 0, max(pos - 1, 0)) + 1
-        if pos and _MARKER_ATTRS_LINE.fullmatch(text, above, pos):
+        if pos and text[above] == '{' and _MARKER_ATTRS_LINE.fullmatch(text, above, pos):
             return None
         return self.full(text, pos)
 
@@ -2487,7 +2487,7 @@ class _BaseCarveLexer(RegexLexer, metaclass=_ScanMeta):
             (r'^(' + _MARGIN + r')(' + _MARKER_RUN + r')(\[)(?!@)(?!\^[^\]\n]+\]: +%%%)([^\]\n]+)(\]:)'
              r'( [' + _LINE_SPACE + r']*)([^' + _WHITE_SPACE + r']+)'
              r'(?:( )(?:("(?:\\"|[^"\n])*")|(\'(?:\\\'|[^\'\n])*\')))?'
-             r'(?:( )(' + _ATTRS + r'))?([ \t]*)$',
+             r'(?:( )(' + _ATTRS_ONE + r'))?([ \t]*)$',
              bygroups(Text, using(this, state='markerrun'), Punctuation, Name.Label,
                       Punctuation, Text, Name.Tag, Text, String.Double, String.Single,
                       Text, Name.Attribute, Text)),
