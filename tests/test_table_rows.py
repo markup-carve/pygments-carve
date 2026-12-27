@@ -79,6 +79,7 @@ def test_not_a_continuation_row(source):
     ('- | a |\n%% note\n  | ^ |\n', '^'),
     ('{header-rows=0}\n|= a |\n| ^ |\n', '^'),
     ('{.x header-rows=0}\n{.y}\n|= a |\n| ^ |\n', '^'),
+    ('{header-rows=1}\n| a | b |\n| ^ | < |\n', '^<'),
     ('- > | a |\n  > | ^ |\n', '^'),
     ('> - | a |\n>   | ^ |\n', '^'),
     ('> - | a |\n   >  | ^ |\n', '^'),
@@ -139,8 +140,9 @@ def test_a_continuation_row_has_no_cell_prefix():
     assert not has(tokens, Operator.Table.Header, Operator.Table.Alignment, Name.Attribute)
 
 
-def test_a_closing_pipe_in_a_code_span_closes_no_row():
-    assert not has(lex('| `foo | %% note`\n+ b |\n'), Punctuation.Table)
+@pytest.mark.parametrize('tail', ['%% note`', '{title="bar`"}'])
+def test_a_closing_pipe_in_a_code_span_closes_no_row(tail):
+    assert not has(lex(f'| `foo | {tail}\n+ b |\n'), Punctuation.Table)
 
 
 def test_cell_padding_is_read_once():
@@ -153,6 +155,7 @@ def test_a_comment_in_a_new_item_ends_the_table():
     assert not has(lex('| a |\n- %% note\n+ b |\n'), Punctuation.Table.Continuation)
 
 
-def test_code_in_a_cell_and_in_the_row_attributes():
-    tokens = lex('| `a` | {title="`b`"}\n')
+@pytest.mark.parametrize('tail', ['{title="`b`"}', '%% `b`'])
+def test_code_in_a_cell_and_behind_the_row(tail):
+    tokens = lex(f'| `a` | {tail}\n')
     assert [value for token, value in tokens if token is Punctuation.Table] == ['|'] * 2

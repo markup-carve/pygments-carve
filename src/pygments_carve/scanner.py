@@ -224,9 +224,9 @@ _OTHER_OPENER = (
 _ROW_TAIL = r'(?: ?' + _ATTRS + r')?(?:[ \t]+%%[^|\n]*|[ \t]*)$'
 
 #: The rest of a table row: its content, its unescaped closing pipe and the tail.
-#: A backtick before the last pipe and one in the comment after it may put the
-#: pipe in a code span, so such a line is no row here.
-_CLOSING_PIPE = r'(?![^`\n]*`[^\n]*\|(?:[^|`%\n]|%(?!%))*%%[^|`\n]*`[^|\n]*$)[^\n]*(?<!\\)(?:\\\\)*\|'
+#: An odd number of backticks before the last pipe and one more after it put the
+#: pipe in a code span, so such a line is no row.
+_CLOSING_PIPE = r'(?![^`\n]*`(?:[^`\n]*`[^`\n]*`)*[^`\n]*\|[^|`\n]*`[^|\n]*$)[^\n]*(?<!\\)(?:\\\\)*\|'
 _ROW_END = _CLOSING_PIPE + _ROW_TAIL
 
 #: A line that ends an open paragraph. List markers, a caption and a lone `+`
@@ -1739,7 +1739,7 @@ def _tables(text):
             # indent behind them that keeps a row in it.
             outer = prefix.count('>', 0, hosted.start()) if hosted else 0
             column = len(_past_quotes(prefix[:hosted.start()], outer)) + 1 if hosted else 0
-            # `header-rows` moves the end of the head, so no row is taken for one.
+            # `header-rows` moves the end of the head, so there every mark counts.
             attributes = text[max(line.start() - 500, 0):line.start()]
             declared = '-rows' in attributes[attributes.rfind('\n\n') + 1:]
         expected = line.end() + 1
@@ -1748,7 +1748,9 @@ def _tables(text):
             row, found = _place(cells, above or [])
             leads = (above is None or head) and any(cell[0] for cell in cells) and all(
                 cell[0] or cell[2] in found for cell in cells)
-            if head and not leads and not declared:
+            if declared:
+                found = [cell[2] for cell in cells if cell[1]]
+            elif head and not leads:
                 row, found = _place(cells, [])
             above, head = row, leads
             marks.update(found)
