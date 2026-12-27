@@ -44,7 +44,7 @@ import bisect
 import re
 import unicodedata
 from functools import lru_cache
-from itertools import takewhile
+from itertools import accumulate, takewhile
 
 from pygments.lexer import (
     RegexLexer,
@@ -1981,11 +1981,12 @@ def _silent(lexer, match):
 
 
 #: A line that continues a table: a row, a `+` row or a comment line, which the
-#: table skips. A region marker or a comment fence ends it.
+#: table skips. A region marker or a comment fence ends it. An attribute line
+#: belongs to the table below it.
 _TABLE_LINE = re.compile(
     r'^(' + _MARGIN + _MARKER_RUN + r'(?:\[[ xX_>?/!-]\][ \t]+|::?[ \t]+|\[\^[^\]\n]+\]:[ \t]+)?)'
     r'(?:(\|' + _CLOSING_PIPE + r')' + _ROW_TAIL + r'|(\+' + _CLOSING_PIPE + r')[ \t]*$'
-    r'|(%%)(?!%|' + _REGION + r')[^\n]*$)', re.M)
+    r'|(%%)(?!%|' + _REGION + r')[^\n]*$|(' + _ATTRS + r')[ \t]*$)', re.M)
 #: An escape, a closed code span, a lone backtick run or a separator.
 _ROW_PART = re.compile(r'\\[^\n]|(?<!`)(`+)(?!`)[^\n]*?(?<!`)\1(?!`)|`+|(\|)')
 _CELL = re.compile(r'(=(?=[ \t{<>?~]|$))?(?:' + _ALIGN_PARTS + '|' + _ATTRS + r')?[ \t]*(?:([<^])[ \t]*)?$')
@@ -2030,9 +2031,6 @@ def _place(cells, above):
     return row, marks
 
 
-_ROW_GROUPS = re.compile(r'\b(?:header|body|footer)-rows\b')
-
-
 def _past_quotes(prefix, count):
     """What follows the first ``count`` quote markers of a row's prefix."""
     at = 0
@@ -2042,14 +2040,15 @@ def _past_quotes(prefix, count):
 
 
 def _tables(text):
-    """``(marks, rows)``: the offset of every span mark that merges cells, and
-    of the `+` of every row that continues the one above it."""
+    """``(tables, joined)``: the attribute lines and the rows of every table, and
+    the offset of the `+` of every row that continues the one above it. An
+    attribute line is ``(offset, blocks)``; a row is its cells, or the number of
+    cells of a `+` row."""
     memo = _indexes(text)
     if 'tables' in memo:
         return memo['tables']
-    marks, joined = set(), set()
-    above, head, expected, depth, column = None, False, -1, 0, 0
-    outer, declared = 0, False
+    tables, joined = [], set()
+    rows, attributes, expected, depth, column, outer = None, [], -1, 0, 0, 0
     for line in _TABLE_LINE.finditer(text):
         if line.group(4) and line.start() == expected and not line.group(1).strip(' \t>'):
             # A comment line closes no container (C2-B-137).
@@ -2060,32 +2059,116 @@ def _tables(text):
         inner = _past_quotes(prefix, outer) if prefix.count('>') == depth else ''
         if (line.start() != expected or hosted or prefix.count('>') != depth
                 or len(inner) - len(inner.lstrip(' ')) < column):
-            above, depth = None, prefix.count('>')
+            rows, attributes, depth = None, [], prefix.count('>')
             # The quotes outside the item that holds the table, and the least
             # indent behind them that keeps a row in it.
             outer = prefix.count('>', 0, hosted.start()) if hosted else 0
             column = len(_past_quotes(prefix[:hosted.start()], outer)) + 1 if hosted else 0
-            # `header-rows` moves the end of the head, so there every mark counts.
-            attributes = text[max(line.start() - 500, 0):line.start()]
-            declared = _ROW_GROUPS.search(attributes, attributes.rfind('\n\n') + 1) is not None
         expected = line.end() + 1
-        if line.group(2):
-            cells = _cells(text, *line.span(2))
-            row, found = _place(cells, above or [])
-            leads = (above is None or head) and any(cell[0] for cell in cells) and all(
-                cell[0] or cell[2] in found for cell in cells)
-            if declared:
-                found = [cell[2] for cell in cells if cell[1]]
-            elif head and not leads:
-                row, found = _place(cells, [])
-            above, head = row, leads
-            marks.update(found)
-        elif line.group(3) and above is not None:
+        if line.group(5):
+            rows = None
+            attributes.append((line.start(), line.group(5)))
+        elif line.group(2):
+            if rows is None:
+                rows = []
+                tables.append((attributes, rows))
+                attributes = []
+            rows.append(_cells(text, *line.span(2)))
+        elif line.group(3) and rows is not None:
             joined.add(line.start(3))
-            width = sum(1 for part in _ROW_PART.finditer(text, *line.span(3)) if part.group(2))
-            above.extend([at, 1, True] for at in range(len(above), width))
-    memo['tables'] = marks, joined
-    return marks, joined
+            rows.append(sum(1 for part in _ROW_PART.finditer(text, *line.span(3)) if part.group(2)))
+        else:
+            attributes = []
+    memo['tables'] = tables, joined
+    return tables, joined
+
+
+def _count(value):
+    """The number an attribute value spells, 1 for an empty one, else None."""
+    if not value:
+        return 1
+    if not re.fullmatch('[0-9]+', value):
+        return None
+    return int(value) if len(value) < 10 else 10 ** 9
+
+
+def _counts(value, length=None):
+    """The numbers of a comma-separated list, or None if it is no such list."""
+    entries = [entry.strip(' ') for entry in value.split(',')] if value.strip(' ') else []
+    counts = [_count(entry) if entry else None for entry in entries]
+    return None if None in counts or length not in (None, len(counts)) else counts
+
+
+def _table_values(text, attributes):
+    """The keys and values of a table's attribute lines."""
+    values = {}
+    # An open paragraph takes the attribute lines as text.
+    if attributes and _open_paragraph(text, attributes[0][0]) is None:
+        for _, blocks in attributes:
+            for part in re.findall(_ATTR_PART, blocks):
+                key, _, value = part.partition('=')
+                values[key] = value[1:-1] if value[:1] in ('"', "'") else value
+    return values
+
+
+def _head_rows(rows):
+    """How many rows lead the table with header cells alone."""
+    above, head = [], 0
+    for cells in rows:
+        if isinstance(cells, int):
+            above.extend([at, 1, True] for at in range(len(above), cells))
+            continue
+        above, found = _place(cells, above)
+        if not any(cell[0] for cell in cells) or not all(cell[0] or cell[2] in found for cell in cells):
+            break
+        head += 1
+    return head
+
+
+def _group_starts(rows, values):
+    """The index of each row that starts a head, body or foot, `+` rows left
+    out: no span mark reaches across one."""
+    total = sum(1 for cells in rows if not isinstance(cells, int))
+    limit = _count(values['header-rows']) if 'header-rows' in values else None
+    foot = _count(values['footer-rows']) if 'footer-rows' in values else None
+    foot = foot or 0
+    bodies = values.get('body-rows')
+    if limit is None:
+        head = _head_rows(rows)
+        if (0 < foot <= total and bodies is not None and not bodies.strip(' ')
+                and not values.get('body-header-rows', '').strip(' ') and 'body-header-cols' not in values):
+            head = min(head, total - foot)
+    else:
+        head = min(limit, total)
+    foot = min(foot, total - head)
+    starts = {head, total - foot}
+    data = None if bodies is None else _counts(bodies)
+    if data:
+        header = _counts(values['body-header-rows'], len(data)) if 'body-header-rows' in values else [0] * len(data)
+        columns = values.get('body-header-cols', ',' * (len(data) - 1)).split(',')
+        if (header is not None and sum(data) + sum(header) == total - head - foot and len(columns) == len(data)
+                and all(re.fullmatch(' *[0-9]* *', entry) for entry in columns)):
+            starts.update(accumulate(map(sum, zip(data, header)), initial=head))
+    return starts
+
+
+def _span_marks(text):
+    """The offset of every span mark that merges cells."""
+    memo = _indexes(text)
+    if 'span-marks' in memo:
+        return memo['span-marks']
+    marks = memo['span-marks'] = set()
+    for attributes, rows in _tables(text)[0]:
+        starts = _group_starts(rows, _table_values(text, attributes))
+        above, index = [], 0
+        for cells in rows:
+            if isinstance(cells, int):
+                above.extend([at, 1, True] for at in range(len(above), cells))
+                continue
+            above, found = _place(cells, [] if index in starts else above)
+            marks.update(found)
+            index += 1
+    return marks
 
 
 _BLOCK_OPENER = re.compile(
@@ -2719,7 +2802,7 @@ class _BaseCarveLexer(RegexLexer, metaclass=_ScanMeta):
                 # The row above decides whether a mark merges cells, and only
                 # the whole document shows it. One that merges none is text.
                 if marks is None:
-                    marks = _tables(text)[0]
+                    marks = _span_marks(text)
                 if index + len(value) - len(value.lstrip()) not in marks:
                     token = Text
             previous = token

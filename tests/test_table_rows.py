@@ -79,7 +79,7 @@ def test_not_a_continuation_row(source):
     ('- | a |\n%% note\n  | ^ |\n', '^'),
     ('{header-rows=0}\n|= a |\n| ^ |\n', '^'),
     ('{.x header-rows=0}\n{.y}\n|= a |\n| ^ |\n', '^'),
-    ('{header-rows=1}\n| a | b |\n| ^ | < |\n', '^<'),
+    ('{header-rows=1}\n| a | b |\n| ^ | < |\n', '<'),
     ('- > | a |\n  > | ^ |\n', '^'),
     ('> - | a |\n>   | ^ |\n', '^'),
     ('> - | a |\n   >  | ^ |\n', '^'),
@@ -105,6 +105,35 @@ def test_span_marks_that_merge(source, marks):
 ])
 def test_span_marks_that_merge_nothing(source):
     assert not has(lex(source), *MERGES)
+
+
+@pytest.mark.parametrize('source, marks', [
+    ('{header-rows=1}\n| a |\n| ^ |\n', ''),
+    ('{header-rows}\n| a |\n| b |\n| ^ |\n', '^'),
+    ('{header-rows=2}\n|= a |\n| ^ |\n| ^ |\n', '^'),
+    ('{header-rows=99999999999}\n|= a |\n| ^ |\n', '^'),
+    ('{header-rows=x}\n|= a |\n| ^ |\n', ''),
+    ("{header-rows=1}\n{header-rows='0'}\n|= a |\n| ^ |\n", '^'),
+    ('{header-rows=1}\n%% note\n| a |\n| ^ |\n', ''),
+    ('{header-rows=1}\n| a |\n+ b | c |\n| d | ^ |\n', ''),
+    ('{footer-rows=1}\n| a |\n| ^ |\n| ^ |\n', '^'),
+    ('{footer-rows=9}\n| a |\n| ^ |\n', '^'),
+    ('{footer-rows=1}\n|= a |\n|= ^ |\n', '^'),
+    ('{footer-rows=1 body-rows=""}\n|= a |\n|= ^ |\n', ''),
+    ('{body-rows="1, 2"}\n| a |\n| ^ |\n| ^ |\n', '^'),
+    ('{body-rows="1,1"}\n| a |\n| ^ |\n| ^ |\n', '^^'),
+    ('{body-rows="1,1" body-header-rows="1,0"}\n| a |\n| ^ |\n| ^ |\n', '^'),
+    ('{body-rows="1,1" body-header-cols="1"}\n| a |\n| ^ |\n', '^'),
+    ('- > {footer-rows=1}\n  > {.x}\n  > | a |\n  > | ^ |\n', ''),
+    ('text\n{header-rows=1}\n| a |\n| ^ |\n', '^'),
+    ('{header-rows=1}\n| a |\n\n| b |\n| ^ |\n', '^'),
+    ('{header-rows=1}\n- | a |\n  | ^ |\n', '^'),
+    ('header-rows\n|= a |\n| ^ |\n', ''),
+    ('{header-rows=0 title="' + 'x' * 600 + '"}\n|= a |\n| ^ |\n', '^'),
+])
+def test_span_marks_stay_in_the_declared_group(source, marks):
+    found = [value.strip() for token, value in lex(source) if token in MERGES]
+    assert ''.join(found) == marks
 
 
 def test_marks_above_a_merged_cell():
