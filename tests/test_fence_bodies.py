@@ -201,3 +201,11 @@ def test_blank_lines_below_a_fence_keep_the_comment_that_ends_its_item():
     source = '- a\n\n  ```\n  code\n\n%% note\n  ```\n*x*\n  ```\n*after*\n'
     assert '*x*' in code(source)
     assert (Generic.Strong, 'after') in lex(source)
+
+
+@pytest.mark.parametrize('opened', [
+    '- a\n\n  > ```\n  > x\n%% #region abc\n',
+    '-{title="> ~~~"} ```\n  x\n%% note\n',
+])
+def test_a_line_that_ends_the_item_of_a_fence(opened):
+    assert '*x*' in code(opened + '  ```\n*x*\n')

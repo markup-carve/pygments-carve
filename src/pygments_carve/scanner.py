@@ -733,7 +733,7 @@ _LINE_COMMENT = re.compile(r'[ \t]*%%(?!%|' + _REGION + ')')
 
 
 _BLANK_LINES = re.compile(r'(?:[ \t]*\n)*')
-_FENCE_IN_QUOTE = re.compile(r'[^`~%\n]*>[ \t]*[`~%]{3}')
+_FENCE_IN_QUOTE = re.compile(r'(?:' + _ATTRS + r'|[^`~%\n{])*>[ \t]*[`~%]{3}')
 
 
 def _fence_column(text, line):
@@ -759,7 +759,7 @@ def _fence_column(text, line):
                 # right of it. A blank or comment line ends a quote alone.
                 ended = _BLANK_LINES.match(text, below).end()
                 if not _FENCE_IN_QUOTE.match(text, at) or (
-                        ended == below and not _LINE_COMMENT.match(text, below)):
+                        ended == below and not _LINE_COMMENT.match(text, below, _line_end(text, below))):
                     limit = min(limit, _indent(text, ended))
             stop = text.index('\n', at)
         else:
