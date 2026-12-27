@@ -361,9 +361,28 @@ def _line_end(text, at):
     return breaks[i] if i < len(breaks) else len(text)
 
 
+#: What `_INTERRUPTER` lists but an open paragraph takes as text: a heading, a
+#: quote, a definition, an attribute line, and a break of `-` or `_`.
+_LAZY_TEXT = re.compile(r'[ \t]*(?:[#\[{_-]|\*\[|(>)|~{3})')
+
+
+def _paragraph_breaks(text):
+    """The offset of every newline that ends a paragraph."""
+    found = _indexes(text)
+    breaks = found.get('paragraph-breaks')
+    if breaks is None:
+        breaks = found['paragraph-breaks'] = []
+        for at in _positions(text, 'paragraph', r'\n' + _PARAGRAPH_BREAK):
+            lazy = _LAZY_TEXT.match(text, at + 1)
+            owner = _open_paragraph(text, at + 1) if lazy else None
+            if owner is None or (lazy.group(1) and owner[0]):
+                breaks.append(at)
+    return breaks
+
+
 def _paragraph_end(text, at):
     """The offset of the newline that ends the paragraph holding ``at``."""
-    breaks = _positions(text, 'paragraph', r'\n' + _PARAGRAPH_BREAK)
+    breaks = _paragraph_breaks(text)
     i = bisect.bisect_left(breaks, at)
     return breaks[i] if i < len(breaks) else len(text)
 
@@ -381,7 +400,7 @@ def _block_end(text, at):
     found = _indexes(text)
     ends = found.get('block')
     if ends is None:
-        ends = set(_positions(text, 'paragraph', r'\n' + _PARAGRAPH_BREAK))
+        ends = set(_paragraph_breaks(text))
         # Under an open paragraph a heading line is text and ends nothing.
         ends.update(m.start(1) for m in re.finditer(_ONE_LINE_BLOCK, text, re.M)
                     if m.group().lstrip(' \t')[0] not in '#=' or _open_paragraph(text, m.start()) is None)
@@ -507,6 +526,7 @@ def _line_states(text):
     if 'line-states' in memo:
         return memo['line-states']
     memo['line-states'] = states = {}, {}
+    typed = memo['typed'] = []
     at, size = _front_matter_end(text), len(text)
     value = label = described = None
     host = fresh = False
@@ -527,6 +547,7 @@ def _line_states(text):
         elif was_fresh and _TYPED_START.match(text, at, stop):
             closer = _TYPED_END.search(text, stop)
             stop = closer.end() if closer else size
+            typed.append((at, stop))
             value = label = None
         elif label is not None and _continues(text, body, stop, found, indent, label):
             pass
@@ -1457,29 +1478,40 @@ class _LabelLineMatcher(_AttrsRunMatcher):
         return found if _continues(text, pos + width, found.end(), depth, column, label) else None
 
 
-_DIV_LINE = re.compile(r'^(`{3,}(?=[^`\n]*$)|~{3,}(?=[^`\n]*$)|%{3,}|:{3,}(?=[ \t\w]|$))([^\n]*)$', re.M)
+_DIV_LINE = re.compile(r'^([ \t]*)(`{3,}(?=[^`\n]*$)|%{3,}|:{3,}(?=[ \t\w]|$))([^\n]*)$', re.M)
 
 
 def _in_div(text, line):
-    """Whether the column-0 line at ``line`` is inside a container div."""
+    """Whether the column-0 line at ``line`` is inside a named root div.
+
+    Where the owner of a delimiter is unclear, the answer is no: a definition
+    colored in a div is better than one lost outside of it.
+    """
     found = _indexes(text)
     changes = found.get('div')
     if changes is None:
+        _line_states(text)
+        opaque = iter(found['typed'] + [(len(text) + 1, 0)])
+        start, stop = next(opaque)
         at, inside, open_divs, fence = [0], [False], [], None
         for m in _DIV_LINE.finditer(text, _front_matter_end(text)):
-            run, bare = m.group(1), not m.group(2).strip()
-            if fence:
-                if bare and run.startswith(fence):
+            while m.start() >= stop > 0:
+                start, stop = next(opaque)
+            if m.start() >= start:
+                continue
+            run, bare = m.group(2), not m.group(3).strip()
+            if run[0] != ':':
+                if fence is None:
+                    fence = run
+                elif bare and run.startswith(fence):
                     fence = None
-            elif run[0] != ':':
-                fence = run
-            else:
-                if bare and open_divs and len(run) >= open_divs[-1]:
-                    open_divs.pop()
-                else:
-                    open_divs.append(len(run))
-                at.append(m.end())
-                inside.append(bool(open_divs))
+                continue
+            if bare and open_divs and len(run) >= open_divs[-1]:
+                open_divs.pop()
+            elif not bare and not m.group(1) and fence is None:
+                open_divs.append(len(run))
+            at.append(m.end())
+            inside.append(bool(open_divs))
         changes = found['div'] = (at, inside)
     return changes[1][bisect.bisect_right(changes[0], line) - 1]
 

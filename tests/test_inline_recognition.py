@@ -177,3 +177,25 @@ def test_many_definitions_stay_linear(unit):
 
 def test_a_definition_follows_front_matter():
     assert values('---\nx: y\n::: z\n---\n[^a]: note\n\nx[^a]\n', Name.Label) == ['a', 'a']
+
+
+@pytest.mark.parametrize('above', [
+    '::: note\n~~~\n:::\n',
+    '::: note\nx\n  :::\n',
+    '---yaml\n::: note\n---\n',
+    '- ::: note\n  x\n  :::\n\ny\n',
+    '::: note\n- ```\n  x\n\n:::\n',
+])
+def test_a_definition_below_a_closed_div(above):
+    tokens = lex(f'x[^a]\n\n{above}\n[^a]: note\n')
+    assert [value for token, value in tokens if token is Name.Label] == ['a', 'a']
+
+
+@pytest.mark.parametrize('line', ['# c', '= c', '> c', '{.x} c', '[a]: c', '- c'])
+def test_a_code_span_runs_across_a_lazy_line(line):
+    assert (String.Backtick, f'a *b*\n{line}') in lex(f'x `a *b*\n{line}` y\n')
+
+
+@pytest.mark.parametrize('line', ['%% c', '| c |', '***'])
+def test_a_code_span_ends_with_its_paragraph(line):
+    assert not any(token is String.Backtick for token, _ in lex(f'x `a\n{line}\nd` y\n'))
