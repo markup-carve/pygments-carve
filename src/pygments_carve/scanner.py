@@ -220,8 +220,9 @@ _OTHER_OPENER = (
 
 
 #: What may follow a row's closing pipe: a row attribute run, glued or after one
-#: space, then a comment that holds no pipe (C2-B-167).
-_ROW_TAIL = r'(?: ?' + _ATTRS + r')?(?:[ \t]+%%[^|\n]*|[ \t]*)$'
+#: space, then a comment (C2-B-167). A pipe or a backtick in the comment could
+#: put the closing pipe elsewhere, so such a line is no row here.
+_ROW_TAIL = r'(?: ?' + _ATTRS + r')?(?:[ \t]+%%[^|`\n]*|[ \t]*)$'
 
 #: The rest of a table row: its content, its unescaped closing pipe and the tail.
 _CLOSING_PIPE = r'[^\n]*(?<!\\)(?:\\\\)*\|'
@@ -1660,10 +1661,13 @@ def _silent(lexer, match):
 _TABLE_LINE = re.compile(
     r'^(' + _MARGIN + _MARKER_RUN + r'(?:\[[ xX_>?/!-]\][ \t]+|::?[ \t]+|\[\^[^\]\n]+\]:[ \t]+)?)'
     r'(?:(\|' + _CLOSING_PIPE + r')' + _ROW_TAIL + r'|(\+' + _CLOSING_PIPE + r')[ \t]*$'
-    r'|%%(?!%|[ \t]*#(?:region|endregion)\b)[^\n]*$)', re.M)
+    r'|(%%)(?!%|' + _REGION + r')[^\n]*$)', re.M)
 #: An escape, a closed code span, a lone backtick run or a separator.
 _ROW_PART = re.compile(r'\\[^\n]|(?<!`)(`+)(?!`)[^\n]*?(?<!`)\1(?!`)|`+|(\|)')
-_CELL = re.compile(r'(=(?=[ \t{<>?~]|$))?(?:' + _ALIGN_PARTS + '|' + _ATTRS + r')?[ \t]*([<^]?)[ \t]*$')
+_CELL = re.compile(r'(=(?=[ \t{<>?~]|$))?(?:' + _ALIGN_PARTS + '|' + _ATTRS + r')?[ \t]*(?:([<^])[ \t]*)?$')
+#: The last marker before a row on a marker line.
+_ROW_HOST = re.compile(r'(?:[-*.]|' + _ORDERED + r'|::?|\[\^[^\]\n]+\]:)(?:' + _ATTRS + r')?[ \t]+(?:\[.\][ \t]+)?$')
+_HEADER_ROWS = re.compile(r'\bheader-rows=["\']?(\d+)')
 
 
 def _cells(text, start, end):
@@ -1675,7 +1679,7 @@ def _cells(text, start, end):
         if last is not None:
             found = _CELL.match(text, last, part.start())
             if found:
-                cells.append((found.group(1) is not None, found.group(8), found.start(8)))
+                cells.append((found.group(1) is not None, found.group(8) or '', found.start(8)))
             else:
                 cells.append((text[last] == '=' and text[last + 1] in ' \t{<>?~', '', last))
         last = part.end()
@@ -1711,19 +1715,30 @@ def _tables(text):
         return memo['tables']
     marks, joined = set(), set()
     above, head, expected, depth, column = None, False, -1, 0, -1
+    declared, row_number = None, 0
     for line in _TABLE_LINE.finditer(text):
+        if line.group(4) and line.start() == expected:
+            # A comment line closes no container (C2-B-137).
+            expected = line.end() + 1
+            continue
         prefix = line.group(1).expandtabs(4)
-        hosted = prefix.strip(' >')
+        hosted = _ROW_HOST.search(prefix)
         if (line.start() != expected or hosted or prefix.count('>') != depth
                 or len(prefix) <= column):
             above, depth = None, prefix.count('>')
-            column = len(prefix.rstrip()) - 1 if hosted else -1
+            column = hosted.start() if hosted else -1
+            start = text.rfind('\n', 0, max(line.start() - 1, 0)) + 1
+            declared = _HEADER_ROWS.search(text, start, line.start())
+            row_number = 0
         expected = line.end() + 1
         if line.group(2):
             cells = _cells(text, *line.span(2))
             row, found = _place(cells, above or [])
             leads = (above is None or head) and any(cell[0] for cell in cells) and all(
                 cell[0] or cell[2] in found for cell in cells)
+            if declared:
+                leads = row_number < int(declared.group(1))
+            row_number += 1
             if head and not leads:
                 row, found = _place(cells, [])
             above, head = row, leads
@@ -2069,7 +2084,7 @@ def _continuation_row(lexer, match):
     is_row = match.start(2) in _tables(match.string)[1]
     yield match.start(1), Text, margin
     yield match.start(2), Punctuation.Table.Continuation if is_row else Text, plus
-    stack = ('root', 'tablerow') if is_row else ('root', 'paragraph')
+    stack = ('root', 'tablefragment') if is_row else ('root', 'paragraph')
     for index, token, value in lexer.get_tokens_unprocessed(rest, stack):
         yield match.start(3) + index, token, value
 
@@ -2742,8 +2757,18 @@ class _BaseCarveLexer(RegexLexer, metaclass=_ScanMeta):
             (r'\|', Punctuation.Table),
             include('inlinecontent'),
             # Row attributes, one space past the closing pipe.
-            (r'(?<=\|)( )(' + _ATTRS + r')(?=(?:[ \t]+%%[^|\n]*|[ \t]*)$)', bygroups(Text, Name.Attribute)),
+            (r'(?<=\|)( )(' + _ATTRS + r')(?=(?:[ \t]+%%[^|`\n]*|[ \t]*)$)', bygroups(Text, Name.Attribute)),
             # A run with no partner on the row is text.
+            (r'`+', Text),
+            (_plain_run(r'|'), Text),
+            (r'[^\n|]', Text),
+        ],
+
+        # A `+` row continues cell text, so it has no cell prefix (C2-B-185).
+        'tablefragment': [
+            (r'$', Text, '#pop'),
+            (r'\|', Punctuation.Table),
+            include('inlinecontent'),
             (r'`+', Text),
             (_plain_run(r'|'), Text),
             (r'[^\n|]', Text),

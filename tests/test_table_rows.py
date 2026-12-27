@@ -1,5 +1,7 @@
 """Which lines are table rows, and which cells merge (C2-B-167 to C2-B-184)."""
 
+import time
+
 import pytest
 from pygments.token import Comment, Name, Operator, Punctuation, String
 
@@ -74,6 +76,8 @@ def test_not_a_continuation_row(source):
     ('- | a |\n  | ^ |\n', '^'),
     ('| `a|b` | < |\n', '<'),
     ('| `a | < |\n', '<'),
+    ('- | a |\n%% note\n  | ^ |\n', '^'),
+    ('{header-rows=0}\n|= a |\n| ^ |\n', '^'),
 ])
 def test_span_marks_that_merge(source, marks):
     found = [value.strip() for token, value in lex(source) if token in MERGES]
@@ -90,6 +94,7 @@ def test_span_marks_that_merge(source, marks):
     '| a | \\| < |\n',
     '| a |\n+ < |\n',
     '| a | b |\n+ x | < |\n',
+    '{header-rows=1}\n| a |\n| ^ |\n',
 ])
 def test_span_marks_that_merge_nothing(source):
     assert not has(lex(source), *MERGES)
@@ -112,3 +117,27 @@ def test_unclosed_run_leaves_the_row_alone():
     tokens = lex('| `a | *b* |\n')
     assert not has(tokens, String.Backtick)
     assert [value for token, value in tokens if token is Punctuation.Table] == ['|'] * 3
+
+
+@pytest.mark.parametrize('source', [
+    '1. | a |\n + b |\n',
+    '- | a |\n%% note\n  + b |\n',
+    '| a |\n%% #region-x\n+ b |\n',
+])
+def test_continuation_row_in_the_open_table(source):
+    assert has(lex(source), Punctuation.Table.Continuation)
+
+
+def test_a_continuation_row_has_no_cell_prefix():
+    tokens = lex('| a | b |\n+ b |{>}text |= c |\n')
+    assert not has(tokens, Operator.Table.Header, Operator.Table.Alignment, Name.Attribute)
+
+
+def test_a_closing_pipe_in_a_code_span_closes_no_row():
+    assert not has(lex('| `foo | %% note`\n+ b |\n'), Punctuation.Table)
+
+
+def test_cell_padding_is_read_once():
+    start = time.process_time()
+    lex('|' + ' ' * 40000 + 'x|<|\n')
+    assert time.process_time() - start < 2
