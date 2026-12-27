@@ -78,6 +78,14 @@ def test_not_a_continuation_row(source):
     ('| `a | < |\n', '<'),
     ('- | a |\n%% note\n  | ^ |\n', '^'),
     ('{header-rows=0}\n|= a |\n| ^ |\n', '^'),
+    ('{header-rows=1 .x}\n{header-rows=0}\n| a |\n| ^ |\n', '^'),
+    ('{header-rows=1x}\n| a |\n| ^ |\n', '^'),
+    ('{body-header-rows=1}\n| a |\n| ^ |\n', '^'),
+    ('{t="header-rows=1 "}\n| a |\n| ^ |\n', '^'),
+    ('{header-rows=' + '9' * 5000 + '}\n| a |\n| ^ |\n', '^'),
+    ('see header-rows=1\n| a |\n| ^ |\n', '^'),
+    ('- > | a |\n  > | ^ |\n', '^'),
+    ('> - | a |\n>   | ^ |\n', '^'),
 ])
 def test_span_marks_that_merge(source, marks):
     found = [value.strip() for token, value in lex(source) if token in MERGES]
@@ -95,6 +103,10 @@ def test_span_marks_that_merge(source, marks):
     '| a |\n+ < |\n',
     '| a | b |\n+ x | < |\n',
     '{header-rows=1}\n| a |\n| ^ |\n',
+    '{header-rows=1}\n{.x}\n| a |\n| ^ |\n',
+    '{header-rows}\n| a |\n| ^ |\n',
+    '- {header-rows=""}\n  | a |\n  | ^ |\n',
+    '- > | a |\n> | ^ |\n',
 ])
 def test_span_marks_that_merge_nothing(source):
     assert not has(lex(source), *MERGES)
@@ -123,6 +135,7 @@ def test_unclosed_run_leaves_the_row_alone():
     '1. | a |\n + b |\n',
     '- | a |\n%% note\n  + b |\n',
     '| a |\n%% #region-x\n+ b |\n',
+    '| a | %% use `x` here\n+ b |\n',
 ])
 def test_continuation_row_in_the_open_table(source):
     assert has(lex(source), Punctuation.Table.Continuation)
@@ -141,3 +154,7 @@ def test_cell_padding_is_read_once():
     start = time.process_time()
     lex('|' + ' ' * 40000 + 'x|<|\n')
     assert time.process_time() - start < 2
+
+
+def test_a_comment_in_a_new_item_ends_the_table():
+    assert not has(lex('| a |\n- %% note\n+ b |\n'), Punctuation.Table.Continuation)

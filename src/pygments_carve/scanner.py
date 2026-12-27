@@ -220,12 +220,13 @@ _OTHER_OPENER = (
 
 
 #: What may follow a row's closing pipe: a row attribute run, glued or after one
-#: space, then a comment (C2-B-167). A pipe or a backtick in the comment could
-#: put the closing pipe elsewhere, so such a line is no row here.
-_ROW_TAIL = r'(?: ?' + _ATTRS + r')?(?:[ \t]+%%[^|`\n]*|[ \t]*)$'
+#: space, then a comment that holds no pipe (C2-B-167).
+_ROW_TAIL = r'(?: ?' + _ATTRS + r')?(?:[ \t]+%%[^|\n]*|[ \t]*)$'
 
 #: The rest of a table row: its content, its unescaped closing pipe and the tail.
-_CLOSING_PIPE = r'[^\n]*(?<!\\)(?:\\\\)*\|'
+#: Backticks on both sides of the last pipe may put it in a code span, so such a
+#: line is no row here.
+_CLOSING_PIPE = r'(?![^`\n]*`[^\n]*\|[^|`\n]*`[^|\n]*$)[^\n]*(?<!\\)(?:\\\\)*\|'
 _ROW_END = _CLOSING_PIPE + _ROW_TAIL
 
 #: A line that ends an open paragraph. List markers, a caption and a lone `+`
@@ -1666,8 +1667,9 @@ _TABLE_LINE = re.compile(
 _ROW_PART = re.compile(r'\\[^\n]|(?<!`)(`+)(?!`)[^\n]*?(?<!`)\1(?!`)|`+|(\|)')
 _CELL = re.compile(r'(=(?=[ \t{<>?~]|$))?(?:' + _ALIGN_PARTS + '|' + _ATTRS + r')?[ \t]*(?:([<^])[ \t]*)?$')
 #: The last marker before a row on a marker line.
-_ROW_HOST = re.compile(r'(?:[-*.]|' + _ORDERED + r'|::?|\[\^[^\]\n]+\]:)(?:' + _ATTRS + r')?[ \t]+(?:\[.\][ \t]+)?$')
-_HEADER_ROWS = re.compile(r'\bheader-rows=["\']?(\d+)')
+_ROW_HOST = re.compile(r'(?:[-*.]|' + _ORDERED + r'|::?|\[\^[^\]\n]+\]:)(?:' + _ATTRS + r')?[ \t]+(?:\[.\][ \t]+)?(?:>[ \t]+)*$')
+_ATTR_LINES = re.compile(r'(' + _MARGIN + _MARKER_RUN + r')((?:' + _ATTRS_LINE + r')+)[ \t]*$')
+_ATTR_PART = re.compile(r'([A-Za-z_][\w-]*)(?:=("(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'|[^ \t}]*))?|[.#:][^ \t}]*')
 
 
 def _cells(text, start, end):
@@ -1707,6 +1709,27 @@ def _place(cells, above):
     return row, marks
 
 
+def _declared_head(text, at):
+    """The `header-rows` count on the attribute lines above ``at``, or None.
+    The last one written wins; a value that is no count is ignored."""
+    while at > 0:
+        start = text.rfind('\n', 0, at - 1) + 1
+        found = _ATTR_LINES.match(text, start, at - 1)
+        if found is None:
+            return None
+        for part in reversed(list(_ATTR_PART.finditer(text, *found.span(2)))):
+            if part.group(1) == 'header-rows':
+                value = (part.group(2) or '').strip('"\'')
+                if not value:
+                    return 1
+                # A longer number is out of range, and `int` may refuse it.
+                return int(value) if value.isdecimal() and value.isascii() and len(value) < 16 else None
+        if found.group(1).strip(' \t>'):
+            return None
+        at = start
+    return None
+
+
 def _tables(text):
     """``(marks, rows)``: the offset of every span mark that merges cells, and
     of the `+` of every row that continues the one above it."""
@@ -1715,20 +1738,21 @@ def _tables(text):
         return memo['tables']
     marks, joined = set(), set()
     above, head, expected, depth, column = None, False, -1, 0, -1
-    declared, row_number = None, 0
+    outer, declared, row_number = 0, None, 0
     for line in _TABLE_LINE.finditer(text):
-        if line.group(4) and line.start() == expected:
+        if line.group(4) and line.start() == expected and not line.group(1).strip(' \t>'):
             # A comment line closes no container (C2-B-137).
             expected = line.end() + 1
             continue
         prefix = line.group(1).expandtabs(4)
         hosted = _ROW_HOST.search(prefix)
         if (line.start() != expected or hosted or prefix.count('>') != depth
-                or len(prefix) <= column):
+                or len(prefix) <= column or prefix.count('>', 0, column + 1) != outer):
             above, depth = None, prefix.count('>')
             column = hosted.start() if hosted else -1
-            start = text.rfind('\n', 0, max(line.start() - 1, 0)) + 1
-            declared = _HEADER_ROWS.search(text, start, line.start())
+            # The quote markers outside the item that holds the table.
+            outer = prefix.count('>', 0, column + 1)
+            declared = _declared_head(text, line.start())
             row_number = 0
         expected = line.end() + 1
         if line.group(2):
@@ -1736,8 +1760,8 @@ def _tables(text):
             row, found = _place(cells, above or [])
             leads = (above is None or head) and any(cell[0] for cell in cells) and all(
                 cell[0] or cell[2] in found for cell in cells)
-            if declared:
-                leads = row_number < int(declared.group(1))
+            if declared is not None:
+                leads = row_number < declared
             row_number += 1
             if head and not leads:
                 row, found = _place(cells, [])
@@ -2757,7 +2781,7 @@ class _BaseCarveLexer(RegexLexer, metaclass=_ScanMeta):
             (r'\|', Punctuation.Table),
             include('inlinecontent'),
             # Row attributes, one space past the closing pipe.
-            (r'(?<=\|)( )(' + _ATTRS + r')(?=(?:[ \t]+%%[^|`\n]*|[ \t]*)$)', bygroups(Text, Name.Attribute)),
+            (r'(?<=\|)( )(' + _ATTRS + r')(?=(?:[ \t]+%%[^|\n]*|[ \t]*)$)', bygroups(Text, Name.Attribute)),
             # A run with no partner on the row is text.
             (r'`+', Text),
             (_plain_run(r'|'), Text),
