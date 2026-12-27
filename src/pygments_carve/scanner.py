@@ -734,7 +734,7 @@ _LINE_COMMENT = re.compile(r'[ \t]*%%(?!%|' + _REGION + ')')
 
 _BLANK_LINES = re.compile(r'(?:[ \t]*\n)*')
 _FENCE_IN_QUOTE = re.compile(
-    r'''(?:\{(?:"[^"\n]*"|'[^'\n]*'|[^"'}\n])*\}|[^`~%\n{])*>[ \t]*[`~%]{3}''')
+    r'''(?:\{(?:"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|[^"'}\n])*\}|[^`~%\n{])*>[ \t]*[`~%]{3}''')
 
 
 def _fence_column(text, line):
