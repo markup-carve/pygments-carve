@@ -224,9 +224,9 @@ _OTHER_OPENER = (
 _ROW_TAIL = r'(?: ?' + _ATTRS + r')?(?:[ \t]+%%[^|\n]*|[ \t]*)$'
 
 #: The rest of a table row: its content, its unescaped closing pipe and the tail.
-#: Backticks on both sides of the last pipe may put it in a code span, so such a
-#: line is no row here.
-_CLOSING_PIPE = r'(?![^`\n]*`[^\n]*\|[^|`\n]*`[^|\n]*$)[^\n]*(?<!\\)(?:\\\\)*\|'
+#: A backtick before the last pipe and one in the comment after it may put the
+#: pipe in a code span, so such a line is no row here.
+_CLOSING_PIPE = r'(?![^`\n]*`[^\n]*\|(?:[^|`%\n]|%(?!%))*%%[^|`\n]*`[^|\n]*$)[^\n]*(?<!\\)(?:\\\\)*\|'
 _ROW_END = _CLOSING_PIPE + _ROW_TAIL
 
 #: A line that ends an open paragraph. List markers, a caption and a lone `+`
@@ -1668,8 +1668,6 @@ _ROW_PART = re.compile(r'\\[^\n]|(?<!`)(`+)(?!`)[^\n]*?(?<!`)\1(?!`)|`+|(\|)')
 _CELL = re.compile(r'(=(?=[ \t{<>?~]|$))?(?:' + _ALIGN_PARTS + '|' + _ATTRS + r')?[ \t]*(?:([<^])[ \t]*)?$')
 #: The last marker before a row on a marker line.
 _ROW_HOST = re.compile(r'(?:[-*.]|' + _ORDERED + r'|::?|\[\^[^\]\n]+\]:)(?:' + _ATTRS + r')?[ \t]+(?:\[.\][ \t]+)?(?:>[ \t]+)*$')
-_ATTR_LINES = re.compile(r'(' + _MARGIN + _MARKER_RUN + r')((?:' + _ATTRS_LINE + r')+)[ \t]*$')
-_ATTR_PART = re.compile(r'([A-Za-z_][\w-]*)(?:=("(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'|[^ \t}]*))?|[.#:][^ \t}]*')
 
 
 def _cells(text, start, end):
@@ -1709,25 +1707,12 @@ def _place(cells, above):
     return row, marks
 
 
-def _declared_head(text, at):
-    """The `header-rows` count on the attribute lines above ``at``, or None.
-    The last one written wins; a value that is no count is ignored."""
-    while at > 0:
-        start = text.rfind('\n', 0, at - 1) + 1
-        found = _ATTR_LINES.match(text, start, at - 1)
-        if found is None:
-            return None
-        for part in reversed(list(_ATTR_PART.finditer(text, *found.span(2)))):
-            if part.group(1) == 'header-rows':
-                value = (part.group(2) or '').strip('"\'')
-                if not value:
-                    return 1
-                # A longer number is out of range, and `int` may refuse it.
-                return int(value) if value.isdecimal() and value.isascii() and len(value) < 16 else None
-        if found.group(1).strip(' \t>'):
-            return None
-        at = start
-    return None
+def _past_quotes(prefix, count):
+    """What follows the first ``count`` quote markers of a row's prefix."""
+    at = 0
+    for _ in range(count):
+        at = prefix.index('>', at) + 1
+    return prefix[at:]
 
 
 def _tables(text):
@@ -1737,8 +1722,8 @@ def _tables(text):
     if 'tables' in memo:
         return memo['tables']
     marks, joined = set(), set()
-    above, head, expected, depth, column = None, False, -1, 0, -1
-    outer, declared, row_number = 0, None, 0
+    above, head, expected, depth, column = None, False, -1, 0, 0
+    outer, declared = 0, False
     for line in _TABLE_LINE.finditer(text):
         if line.group(4) and line.start() == expected and not line.group(1).strip(' \t>'):
             # A comment line closes no container (C2-B-137).
@@ -1746,24 +1731,24 @@ def _tables(text):
             continue
         prefix = line.group(1).expandtabs(4)
         hosted = _ROW_HOST.search(prefix)
+        inner = _past_quotes(prefix, outer) if prefix.count('>') == depth else ''
         if (line.start() != expected or hosted or prefix.count('>') != depth
-                or len(prefix) <= column or prefix.count('>', 0, column + 1) != outer):
+                or len(inner) - len(inner.lstrip(' ')) < column):
             above, depth = None, prefix.count('>')
-            column = hosted.start() if hosted else -1
-            # The quote markers outside the item that holds the table.
-            outer = prefix.count('>', 0, column + 1)
-            declared = _declared_head(text, line.start())
-            row_number = 0
+            # The quotes outside the item that holds the table, and the least
+            # indent behind them that keeps a row in it.
+            outer = prefix.count('>', 0, hosted.start()) if hosted else 0
+            column = len(_past_quotes(prefix[:hosted.start()], outer)) + 1 if hosted else 0
+            # `header-rows` moves the end of the head, so no row is taken for one.
+            attributes = text[max(line.start() - 500, 0):line.start()]
+            declared = '-rows' in attributes[attributes.rfind('\n\n') + 1:]
         expected = line.end() + 1
         if line.group(2):
             cells = _cells(text, *line.span(2))
             row, found = _place(cells, above or [])
             leads = (above is None or head) and any(cell[0] for cell in cells) and all(
                 cell[0] or cell[2] in found for cell in cells)
-            if declared is not None:
-                leads = row_number < declared
-            row_number += 1
-            if head and not leads:
+            if head and not leads and not declared:
                 row, found = _place(cells, [])
             above, head = row, leads
             marks.update(found)
