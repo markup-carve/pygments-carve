@@ -224,9 +224,9 @@ _OTHER_OPENER = (
 _ROW_TAIL = r'(?: ?' + _ATTRS + r')?(?:[ \t]+%%[^|\n]*|[ \t]*)$'
 
 #: The rest of a table row: its content, its unescaped closing pipe and the tail.
-#: An odd number of backticks before the last pipe and one more after it put the
+#: An odd number of backtick runs before the last pipe and one more after it put the
 #: pipe in a code span, so such a line is no row.
-_CLOSING_PIPE = r'(?![^`\n]*`(?:[^`\n]*`[^`\n]*`)*[^`\n]*\|[^|`\n]*`[^|\n]*$)[^\n]*(?<!\\)(?:\\\\)*\|'
+_CLOSING_PIPE = r'(?![^`\n]*`+(?:[^`\n]+`+[^`\n]+`+)*[^`\n]*\|[^|`\n]*`[^|\n]*$)[^\n]*(?<!\\)(?:\\\\)*\|'
 _ROW_END = _CLOSING_PIPE + _ROW_TAIL
 
 #: A line that ends an open paragraph. List markers, a caption and a lone `+`
@@ -1707,6 +1707,9 @@ def _place(cells, above):
     return row, marks
 
 
+_ROW_GROUPS = re.compile(r'\b(?:header|body|footer)-rows\b')
+
+
 def _past_quotes(prefix, count):
     """What follows the first ``count`` quote markers of a row's prefix."""
     at = 0
@@ -1741,7 +1744,7 @@ def _tables(text):
             column = len(_past_quotes(prefix[:hosted.start()], outer)) + 1 if hosted else 0
             # `header-rows` moves the end of the head, so there every mark counts.
             attributes = text[max(line.start() - 500, 0):line.start()]
-            declared = '-rows' in attributes[attributes.rfind('\n\n') + 1:]
+            declared = _ROW_GROUPS.search(attributes, attributes.rfind('\n\n') + 1) is not None
         expected = line.end() + 1
         if line.group(2):
             cells = _cells(text, *line.span(2))

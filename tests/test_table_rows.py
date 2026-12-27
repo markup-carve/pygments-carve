@@ -100,6 +100,7 @@ def test_span_marks_that_merge(source, marks):
     '| a |\n+ < |\n',
     '| a | b |\n+ x | < |\n',
     '- > | a |\n> | ^ |\n',
+    '{.striped-rows}\n| < | a |\n',
     '> - > | a |\n> > | ^ |\n',
 ])
 def test_span_marks_that_merge_nothing(source):
@@ -143,6 +144,8 @@ def test_a_continuation_row_has_no_cell_prefix():
 @pytest.mark.parametrize('tail', ['%% note`', '{title="bar`"}'])
 def test_a_closing_pipe_in_a_code_span_closes_no_row(tail):
     assert not has(lex(f'| `foo | {tail}\n+ b |\n'), Punctuation.Table)
+    doubled = tail.replace('`', '``')
+    assert not has(lex(f'| ``foo | {doubled}\n+ b |\n'), Punctuation.Table)
 
 
 def test_cell_padding_is_read_once():
