@@ -12,7 +12,8 @@ permissions:
 
 jobs:
   test:
-    runs-on: ubuntu-latest
+    # Pinned: setup-python has no 3.9 build for Ubuntu 26.04 (#207).
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     strategy:
       fail-fast: false
@@ -23,6 +24,13 @@ jobs:
         with:
           submodules: true
 
+      # Same tag as ci.yml: without this corpus pytest stops at collection.
+      - uses: actions/checkout@v7
+        with:
+          repository: markup-carve/carve
+          ref: 0.2.2
+          path: spec-02
+
       - uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python }}
@@ -30,3 +38,5 @@ jobs:
       - run: pip install -e '.[test]'
 
       - run: pytest -q
+        env:
+          CARVE_SPEC_02: spec-02
