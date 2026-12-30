@@ -89,6 +89,16 @@ def marks(source):
     ('[^n]: 1. a', '[^ n ]: 1.'),
     ('[^n]: A. Smith', '[^ n ]:'),
     ('*[B]: - a', '*[ B ]:'),
+    # an item behind the marker of a note or a description holds its fence
+    (':: t\n: - a\n    ```\n    b\n+\nc', ':: : - ```'),
+    (':: t\n: - a\n   ```\n   b\n+\nc', ':: : - ``` +'),
+    ('[^n]: - a\n        ```\n        b\n+\nc\n        ```\n\n[^n]', '[^ n ]: - ``` ``` [^ n ]'),
+    # a line of paragraph text or an empty marker holds no fence
+    ('a\n- c\n ```\n x\n+\nd\n```', '``` ```'),
+    ('- \n ```\n x\n+\nd\n```', '``` ```'),
+    # a colon line below no term is text
+    (' : - a\n- u', ''),
+    (': - u\n- h\n+\n%', ''),
     (':: a\n: b\n  - c', ':: : -'),
     (':: a\n: b\n- c', ':: :'),
     # the raw marker behind a code span (C2-I-021)
@@ -172,7 +182,7 @@ def test_attributes_with_quotes_follow_a_title_on_its_own_line(title):
 @pytest.mark.parametrize('line', [
     '- a\n+\n# H\n', '- a\n+\nb\n+\n', '- +\nb\n', '> a\n+\n', '+\n', '- + + + + ', '`a`{=h} ', '`a`{=h', '| a |\n^ x\n',
     '> a\n^ x\n', '^ x\n', '- a\n+\n```\nx\n```\n', '::: figure\n', '- a\n+\n%% c\n', '- a\n+\n```\n', '- ::: a\n+\n', '::: figure' + ' ' * 1900 + '"T"\n',
-    'a. x\ni. y\n+\nb\n', '> a\n- b\n', '- a\n> b\n', '- > 1. a\n\n', '> a\n> > - b\n', '[a]: /u\n  "t"\n', '*[B]: a\n  - b\n',
+    'a. x\ni. y\n+\nb\n', '> a\n- b\n', '- a\n> b\n', '- > 1. a\n\n', '[^n]: - a\n\n', ':: a\n: - b\n\n', '> a\n> > - b\n', '[a]: /u\n  "t"\n', '*[B]: a\n  - b\n',
 ])
 def test_time_is_linear(line):
     def cost(size):
@@ -200,3 +210,8 @@ def test_time_is_linear_below_many_openers(start, line):
         return min(best)
 
     assert cost(8000) < 8 * cost(2000) + 0.05
+
+
+def test_a_code_span_runs_on_in_a_footnote_that_opens_with_an_item():
+    tokens = list(CarveLexer().get_tokens('[^n]: - a `b\n  c` d\n'))
+    assert (String.Backtick, 'b\n  c') in tokens

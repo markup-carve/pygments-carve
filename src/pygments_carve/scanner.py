@@ -490,10 +490,9 @@ def _lazy_opener(text, line, start):
 
 def _past_markers(text, at, stop):
     """The offset of the first content character after the line's markers."""
-    while (found := _LIST_MARKER.match(text, at, stop)) is not None:
-        at = found.end()
-    found = _HOST_MARKER.match(text, at, stop)
-    if found:
+    host = None
+    while (found := _LIST_MARKER.match(text, at, stop) or (not host and _HOST_MARKER.match(text, at, stop))):
+        host = host or found.re is _HOST_MARKER
         at = found.end()
     while at < stop and text[at] in ' \t':
         at += 1
@@ -709,6 +708,14 @@ def _marker_column(marks):
     return last[0] - edge + 1, last[1][0] not in ':['
 
 
+def _held_marks(marks, term, empty):
+    """The markers that hold something: a `:` outside of a description list and
+    a list marker with nothing behind it are text."""
+    if term < 0:
+        marks = tuple(takewhile(lambda mark: mark[1] != ':', marks))
+    return marks[:-1] if empty and marks and marks[-1][1][0] not in '>[' else marks
+
+
 @lru_cache(maxsize=1024)
 def _marks(prefix):
     """The ``(column, marker)`` of each container marker in a line's prefix."""
@@ -821,9 +828,6 @@ class _CaptionHosts:
                 self.note = column
             else:
                 self.items.append(column)
-        if marks and marks[-1][1][0] in '[:' and _LIST_MARKER.match(text, content, stop):
-            # An item behind the marker of a note or a description is content to `marks`.
-            self.items.append(_column(text, text.rfind('\n', 0, content) + 1, content))
         if quote is None and _QUOTE_START.match(text, content, stop):
             quote = _column(text, text.rfind('\n', 0, content) + 1, content)
         if quote is not None:
@@ -873,6 +877,8 @@ def _line_states(text):
     #: How a line goes on with the paragraph or the definition above it.
     continued = memo['continued'] = {}
     tail, expands, note = None, False, False
+    #: The column of the terms of the open description list.
+    term = -1
     while at < size:
         if at < plus.body_end:
             value = label = described = None
@@ -980,7 +986,14 @@ def _line_states(text):
                     hosts.clear()
             at = stop + 1
             continue
+        opens = content < stop and (above is None or value is None or columns)
+        if opens and text.startswith('::', content) and titled:
+            term = _column(text, at, content)
+        elif opens and above is None and indent <= term and text[body] != ':':
+            term = -1
         marks = _marks(text[at:content])
+        if columns and (term < 0 or content == stop):
+            marks = _held_marks(marks, term, content == stop)
         hosts.read(text, content, stop, (found, indent), columns, marks, above, value)
         hosts.block = hosts.block and not captioned
         if plus.read(at, stop, content, found, columns, marks, above, value):
@@ -1265,6 +1278,7 @@ def _fence_column(text, line):
     """
     memo = _indexes(text).setdefault('fence-column', {})
     fenced = _indexes(text).setdefault('fenced', {})
+    lazy = _indexes(text).get('continued', {})
     limit, at, path, result = _indent(text, line), line, [], None
     while result is None:
         if not at or not limit:
@@ -1289,15 +1303,20 @@ def _fence_column(text, line):
             break
         path.append((at, limit))
         if _indent(text, at) >= limit or not text[at:stop].strip(' \t') \
-                or _LINE_COMMENT.match(text, at, stop):
+                or _LINE_COMMENT.match(text, at, stop) or lazy.get(at) == 'lazy':
             continue
         shape = _shape(text[at:stop], 0)
         held = [(column, kind) for column, kind in takewhile(lambda mark: mark[1] != 'quote', shape[1])
                 if column < limit]
         if held:
             column, kind = held[-1]
-            contents = _content_columns(text, at + len(_BLANKS.match(text, at).group()), stop, at) if kind == 'item' else ()
-            result = column + 1, next((content for content in contents if content > column), 0)
+            item = 0
+            if kind == 'item':
+                contents = _content_columns(text, at + len(_BLANKS.match(text, at).group()), stop, at)
+                # A marker with nothing behind it is text.
+                held = _past_markers(text, at, stop) < stop
+                item = next((content for content in contents if held and content > column), column + 1)
+            result = column + 1, item
         elif shape[1] or not _lazy(text, at):
             limit = min(limit, shape[0])
     for key in path:
@@ -1500,20 +1519,23 @@ def _fence_depth(prefix):
 def _content_columns(text, at, stop, line):
     """The content column of each marker the line's content starts with. The
     attributes of a marker take no part in it."""
-    columns, glued, column = [], 0, _column(text, line, at)
+    columns, glued, column, host = [], 0, _column(text, line, at), False
     while True:
         found = _LIST_MARKER.match(text, at, stop)
         if found is None:
-            break
+            found = None if host else _HOST_MARKER.match(text, at, stop)
+            if found is None:
+                return columns
+            host = True
+            columns.append(column + 2 if found.group().startswith('[^') else column + found.end() - at)
+            column += found.end() - at
+            at = found.end()
+            continue
         glued += sum(map(len, re.findall(_ATTRS, found.group())))
         # A marker and the spaces behind it hold no tab outside of attributes.
         columns.append(column + (found.start(found.lastindex) if found.lastindex else found.end()) - at - glued)
         column += found.end() - at
         at = found.end()
-    found = _HOST_MARKER.match(text, at, stop)
-    if found:
-        columns.append(column + 2 if found.group().startswith('[^') else column + found.end() - at)
-    return columns
 
 
 _COLON_LINE = re.compile(r':{3,}[ \t]*(\|)?')
@@ -3738,8 +3760,8 @@ class _BaseCarveLexer(RegexLexer, metaclass=_ScanMeta):
 
         # A footnote's first line can open a list or a quote.
         'notebody': [
-            (r'(?<=\]: )(?=(?:>|(?:[-*]|' + _ORDERED + r'|\.)(?:' + _ATTRS + r')?) +[^ \t\n])'
-             r'(?![^\n]*(?:`{3}|%{3}))[^\n]+', using(this, state='nested')),
+            (r'(?<=\]: )(?:(?:>|(?:[-*]|' + _ORDERED + r'|\.)(?:' + _ATTRS + r')?)(?: +\[[ xX_>?/!-]\])? +)+(?=[^ \t\n])',
+             using(this, state='markerrun')),
             include('defbody'),
         ],
 
