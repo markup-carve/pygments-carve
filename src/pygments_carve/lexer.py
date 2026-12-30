@@ -188,6 +188,7 @@ interrupt = (r'(?=[ \t]*(?:\n|\Z)|[ \t]*(?:`{3,}|:{3,}|%{3,}'
              r'|endregion(?:[ \t]+[A-Za-z_][\w-]*)?)[ \t]*$))')
 rules['paragraph'][0] = changed(rules['paragraph'][0], r'\n' + interrupt)
 rules['paragraph'].insert(1, (old._Marked('plus', r'(\n)(?=\+[ \t]*$)'), Text, '#pop'))
+rules['paragraph'].insert(2, (old._Marked('region-ends', r'(\n)'), Text, '#pop'))
 
 table = rules['tablerow']
 for index in (1, 4, 5, 6):
