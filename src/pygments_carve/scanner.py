@@ -522,10 +522,203 @@ def _front_matter_end(text):
 
 
 #: The host line of a figure, with the caption line under it.
-_FIGURE_HOST = re.compile(r'(?:!\[[^\n]*\](?:\([^\n]*\)|\[[^\n]*\])|\$\$`[^\n]*`)(?:' + _ATTRS + r')?[ \t]*$')
+_FIGURE_HOST_LINE = r'(?:!\[[^\n]*\](?:\([^\n]*\)|\[[^\n]*\])|\$\$`[^\n]*`)(?:' + _ATTRS + r')?[ \t]*$'
+_FIGURE_HOST = re.compile(_FIGURE_HOST_LINE)
 _CAPTION_START = re.compile(r'\^[ \t]+[^ \t\n]')
 _TYPED_START = re.compile(r'--- ?[A-Za-z0-9]+[ \t]*$')
 _TYPED_END = re.compile(r'^---[ \t]*$', re.M)
+
+
+class _PlusHosts:
+    """Finds the `+` lines that attach the block below them (C2-B-240 to C2-B-253).
+
+    `region` is the marker of the item or quote that holds an attached block. A
+    further `+` attaches to the same one, unless a paragraph is open there.
+    """
+
+    def __init__(self, text):
+        self.text = text
+        self.marks = set()
+        self.ends = set()
+        self.host = self.region = None
+        self.divs = self.host_divs = 0
+        self.outer = []
+        self.seen = self.pending = False
+        self.after_plus = self.above = False
+        self.body_end = 0
+
+    def attaches(self, at, stop, paragraph):
+        """Whether the line attaches the next one to the host above it."""
+        line = self.text[at:stop]
+        above, self.above = self.above, bool(line.strip(' \t>'))
+        after_plus, self.after_plus = self.after_plus, False
+        if not line.strip():
+            self.region = None
+            return False
+        if line[0] == '+' and not line[1:].strip():
+            if above and not after_plus and self._hosts(paragraph) and _PLUS_ATTACHES.match(self.text, at):
+                self._attach(self.region or self.host, at)
+                return True
+        elif self.region and self.seen and self._ends_region(line, paragraph):
+            self.region = None
+            if paragraph is not None:
+                self.ends.add(at)
+        return False
+
+    def _hosts(self, paragraph):
+        if self.divs > self.host_divs:
+            return False
+        return paragraph is None and not self.pending if self.region else self.host is not None
+
+    def _ends_region(self, line, paragraph):
+        if self.divs > self.host_divs:
+            return False
+        return _siblings(self.region, line) or (
+            paragraph is None and not self.pending and line[0] not in ' \t+|^' and not line.startswith('%%'))
+
+    def _attach(self, host, at):
+        self.region, self.host_divs = host, self.divs
+        self.marks.add(at)
+        self.after_plus, self.seen, self.pending = True, False, False
+
+    def read(self, at, stop, content, depth, columns, before, paragraph):
+        """Take in a line that attaches nothing itself, with the open paragraph
+        above it and below it. Whether it ends in a marker that attaches the next
+        line (C2-B-244)."""
+        text = self.text
+        prefix = text[at:content]
+        opened = _FENCE_OPENER.match(text, content, stop)
+        if opened and stop < len(text):
+            column, item = _marker_column(prefix) if columns else _fence_column(text, at)
+            self.body_end = _fence_end(text, stop + 1, opened.group(1), column, depth, item)[0]
+        colons = _DIV_MARK.match(text, content, stop)
+        opens = colons is not None and colons.group(1) != ''
+        if colons and not opens and self.outer:
+            # The host around a div is open again below it.
+            self.divs -= 1
+            if self.divs < self.host_divs:
+                self.region = None
+            self.host, self.host_divs = self.outer.pop()
+        self.pending = _ATTRS_ALONE.match(text, content, stop) is not None
+        skipped = self.pending or _LINE_COMMENT.match(text, content) is not None
+        self.seen = self.seen or not skipped
+        attaches = False
+        if not self.region:
+            if columns or '>' in prefix:
+                self.host, self.host_divs = _last_host(prefix), self.divs
+                attaches = columns and text[content:stop].rstrip() == '+' and self._marker_attaches(prefix, stop)
+            elif content == at < stop and (before is None or paragraph is None) and not skipped and (opens or not colons):
+                self.host = None
+        if opens:
+            self.outer.append((self.host, self.host_divs))
+            self.divs += 1
+        if attaches:
+            self._attach(self.host, content)
+        return attaches
+
+    def _marker_attaches(self, prefix, stop):
+        after = self.text[stop + 1:_line_end(self.text, stop + 1)] if stop < len(self.text) else ''
+        return (self.host not in (None, '>') and prefix.endswith(' ') and after[:1].strip() != ''
+                and not re.match(r'%%(?!%)', after) and not _ATTRS_ALONE.match(after)
+                and not _siblings(self.host, after))
+
+
+_FENCE_OPENER = re.compile(r'(`{3,}(?=[^`]*$)|%{3,})')
+_DIV_MARK = re.compile(r':{3,}[ \t]*([^ \t\n:]?)')
+
+
+def _marker_column(prefix):
+    """``(column, item)`` as `_fence_column` gives them, for a fence behind a marker."""
+    last = None
+    for last in _HOSTS.finditer(prefix):
+        pass
+    if last is None or last.group() == '>':
+        return 0, False
+    quote = prefix.rfind('>', 0, last.start())
+    return _column(prefix, 0 if quote < 0 else quote + 2, last.start()) + 1, last.group()[0] not in ':['
+
+
+def _last_host(prefix):
+    """The innermost marker of a line's prefix, when a `+` can attach to it."""
+    marks = [m.group() for m in _HOSTS.finditer(prefix)]
+    return marks[-1] if marks and marks[-1][0] not in '[:' else None
+
+
+_HOSTS = re.compile(r'>(?= |$)|:(?= )|\[\^[^\]\n]+\]:|(?:[-*]|' + _ORDERED + r'|\.)(?=(?:' + _ATTRS + r')? )')
+
+
+def _siblings(marker, line):
+    """Whether the line starts an item of the list that the marker belongs to (C2-B-049)."""
+    found = _SIBLING.match(line)
+    return found is not None and not _styles(marker).isdisjoint(_styles(found.group(1)))
+
+
+_SIBLING = re.compile(r'([-*]|' + _ORDERED + r'|\.)(?:' + _ATTRS + r')? +[^ \t\n]')
+
+
+def _styles(marker):
+    """The number styles a marker can have. An `i` alone starts a Roman list."""
+    value, end = marker[:-1], marker[-1]
+    if not value.isalpha():
+        return {marker if marker in '-*' else '1' + end}
+    kinds = 'r' if value in 'iI' else 'a' if len(value) == 1 else ''
+    if kinds != 'r' and set(value.lower()) <= set('ivxlcdm'):
+        kinds += 'r'
+    return {(kind, value.isupper(), end) for kind in kinds}
+
+
+class _CaptionHosts:
+    """Tells whether a line stands directly below a block that takes a caption
+    (C2-B-146 to C2-B-149), in the container of that block."""
+
+    def __init__(self):
+        self.block = self.quote = self.nested = False
+        self.depth, self.marker = 0, -1
+        self.divs = []
+        self.in_figure = False
+
+    def takes(self, depth, indent):
+        return self.quote if depth < self.depth else self.block and depth == self.depth and indent > self.marker
+
+    def clear(self):
+        self.block = self.quote = self.nested = False
+
+    def read(self, text, content, stop, prefix, columns, paragraph):
+        depth, indent = prefix
+        if _LINE_COMMENT.match(text, content):
+            return
+        if paragraph is not None:
+            depth = max(depth, paragraph[0])
+        if columns:
+            self.depth, self.marker = depth, indent
+        elif depth != self.depth or indent <= self.marker:
+            self.depth, self.marker = depth, -1
+        colons = _DIV_MARK.match(text, content, stop)
+        closed = None
+        if colons and colons.group(1):
+            # A figure inside a figure is a plain div.
+            figure = not self.in_figure and _figure_group(text[content:stop])
+            self.in_figure = self.in_figure or figure
+            self.divs.append('figure' if figure else colons.group(1))
+        elif colons and self.divs:
+            closed = self.divs.pop()
+            self.in_figure = self.in_figure and closed != 'figure'
+        # The quote opened behind an item marker, as in `- > a`.
+        self.nested = _QUOTE_START.match(text, content, stop) is not None if columns else self.nested and paragraph is not None
+        self.quote = depth > 0 and _REGION_LINE.match(text, content, stop) is None
+        self.block = (self.nested or closed in ('figure', '>') or _CAPTION_BLOCK.match(text, content, stop) is not None
+                      or content in _tables(text)[1] or (paragraph is None and text[content:content + 1] == '|'))
+
+
+def _figure_group(line):
+    """Whether a div opener names a figure and has no title and no label (C2-B-127)."""
+    found = _FIGURE_DIV.match(line)
+    return found is not None and not re.search(r'["\[]', re.sub(_ATTRS, '', line[found.end():]))
+
+
+_QUOTE_START = re.compile(r'>(?: |$)')
+_FIGURE_DIV = re.compile(r':{3,}[ \t]*figure(?=[ \t{]|$)')
+_CAPTION_BLOCK = re.compile(r'`{3,}|>(?= |$)|\{\{ [^\n]*@code(?=[: @#])|' + _FIGURE_HOST_LINE)
 
 
 def _line_states(text):
@@ -540,8 +733,16 @@ def _line_states(text):
     typed = memo['typed'] = []
     at, size = _front_matter_end(text), len(text)
     value = label = described = None
-    host = fresh = False
+    host, fresh = False, True
+    plus = _PlusHosts(text)
+    memo['plus'], memo['region-ends'] = plus.marks, plus.ends
+    captions = memo['captions'] = set()
+    hosts = _CaptionHosts()
     while at < size:
+        if at < plus.body_end:
+            value = label = described = None
+            at = _line_end(text, at) + 1
+            continue
         if value is not None:
             states[0][at] = value
         if label is not None:
@@ -552,6 +753,17 @@ def _line_states(text):
         body = at + width
         # `fresh`: under a blank line or an attribute line.
         was_host, was_fresh, host, fresh = host, fresh, False, False
+        content, columns, captioned = body, (), False
+        attaches = plus.attaches(at, stop, value)
+        above = None if at in plus.ends else value
+        if attaches:
+            value = label = described = None
+            fresh = True
+            hosts.clear()
+            at = stop + 1
+            continue
+        if at in plus.ends:
+            value = None
         if text[body:stop].strip() == '':
             value = label = None
             fresh = True
@@ -584,8 +796,10 @@ def _line_states(text):
                     titled and text.startswith('::', content) and text[content + 2:stop].strip()):
                 # The next term of the list ends the description above it.
                 value, label = None, (found, indent)
-            elif _CAPTION_START.match(text, content, stop) and (was_host or (value is None and not was_fresh)):
+            elif _CAPTION_START.match(text, content, stop) and hosts.takes(found, indent):
                 value, label = None, (found, indent)
+                captions.add(content)
+                captioned = True
             elif value is None and absorbed:
                 fresh = _ATTRS_ALONE.match(text, content, stop) is not None
                 if titled:
@@ -593,6 +807,20 @@ def _line_states(text):
             elif value is None or found > value[0]:
                 host = value is None and _FIGURE_HOST.match(text, content, stop) is not None
                 value, described = (found, _owner_column(text, at, indent, found, base)[0]), None
+        if above is not None and ((found and not above[0]) or (columns and plus.host in (None, '>'))):
+            # A marker below an open paragraph outside of a list is text of it (C2-B-015).
+            if hosts.nested and value is None:
+                hosts.nested = False
+            elif hosts.nested:
+                value = above
+            elif not above[0]:
+                hosts.clear()
+            at = stop + 1
+            continue
+        hosts.read(text, content, stop, (found, indent), columns, value)
+        hosts.block = hosts.block and not captioned
+        if plus.read(at, stop, content, found, columns, above, value):
+            value, fresh = None, True
         at = stop + 1
     return states
 
@@ -760,6 +988,28 @@ class _Code(_Scan):
 
     def matcher(self, flags):
         return _CodeScan(self, flags)
+
+
+class _RawScan(_CodeScan):
+
+    def end(self, text, opened):
+        close = super().end(text, opened)
+        found = close and _RAW_MARKER.match(text, close)
+        return found.end() if found else None
+
+
+class _Raw(_Code):
+    """A plain code span with the raw marker glued to it (C2-I-021)."""
+
+    def __init__(self, opener, rest, reach='line'):
+        super().__init__(opener, rest + _RAW_MARKER.pattern, reach)
+
+    def matcher(self, flags):
+        return _RawScan(self, flags)
+
+
+#: Attributes glued to the marker are text (C2-I-036).
+_RAW_MARKER = re.compile(r'(\{)(' + _RAW_FORMAT + r')(\})((?:' + _SPAN_ATTRS + ')*)')
 
 
 #: One quote marker, which ends its line or has a space after it.
@@ -1472,6 +1722,32 @@ class _FreshMatcher(_AttrsRunMatcher):
     def match(self, text, pos=0):
         found = self.full(text, pos)
         return found if found and _open_paragraph(text, pos) is None else None
+
+
+class _Marked(_Scan):
+    """A rule for a mark that `_line_states` found; its first group ends at the mark."""
+
+    def __init__(self, kind, pattern):
+        super().__init__(pattern, '', ())
+        self.kind = kind
+
+    def matcher(self, flags):
+        return _MarkedMatcher(self.kind, self.pattern, flags)
+
+
+class _MarkedMatcher:
+
+    def __init__(self, kind, pattern, flags):
+        self.pattern = pattern
+        self.full = re.compile(pattern, flags).match
+        self.kind = kind
+
+    def match(self, text, pos=0):
+        found = self.full(text, pos)
+        if found is None:
+            return None
+        _line_states(text)
+        return found if found.end(1) in _indexes(text)[self.kind] else None
 
 
 class _LabelLine(_AttrsRun):

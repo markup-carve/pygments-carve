@@ -69,7 +69,7 @@ def test_a_later_caret_is_caption_text():
     assert any(token is Generic.Subheading.Caption and '^' in value for token, value in tokens)
 
 
-@pytest.mark.parametrize('source', ['- +\n```\nx\n```\n', '> +\n- item\n'])
+@pytest.mark.parametrize('source', ['- +\n- item\n', '> +\n- item\n'])
 def test_first_block_plus_is_text(source):
     assert not any(value == '+' and token is Punctuation for token, value in scoped(source))
 

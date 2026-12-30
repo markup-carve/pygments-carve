@@ -121,7 +121,7 @@ block[block.index(heading)] = changed(
 break_rule = old._BaseCarveLexer.tokens['block'][13]
 block[block.index(break_rule)] = changed(break_rule, r'^' + old._MARGIN + r'\*{3,}[ \t]*$')
 caption = old._BaseCarveLexer.tokens['block'][11]
-block[block.index(caption)] = changed(caption, r'^(?<!\n\n)(' + old._MARGIN + r')(\^)([ \t]+)')
+block[block.index(caption)] = changed(caption, old._Marked('captions', r'^(' + old._MARGIN + r')(\^)([ \t]+)'))
 
 # A one-line attribute block can wait for the next block. A wrapped one is text.
 attribute = old._BaseCarveLexer.tokens['block'][34]
@@ -167,11 +167,14 @@ block[block.index(header)] = changed(
 cell = old._BaseCarveLexer.tokens['block'][33]
 block[block.index(cell)] = changed(cell, r'^(' + old._MARGIN + r')(\|)()(?=' + old._ROW_END + r')')
 
-# The marker with a plus sign no longer attaches a following block. The table
-# continuation row remains, since it is a separate 0.2 table production.
+# These read a `+` by its column. In 0.2 the lines above it decide.
 removed_block = {14, 15, 21, 22, 25, 26, 28}
 for index in sorted(removed_block, reverse=True):
     block.remove(old._BaseCarveLexer.tokens['block'][index])
+
+block.insert(1, (old._Marked('plus', r'^()(\+)([ \t]*)$'), bygroups(None, Punctuation, Text)))
+block.insert(1, (old._Marked('plus', r'^([ \t]*(?:[^ \t\n]+[ \t]+)+)(\+)([ \t]*)$'),
+                 bygroups(using(this, state='markerrun'), Punctuation, Text)))
 
 for index in (23, 24, 27, 29, 30):
     rule = old._BaseCarveLexer.tokens['block'][index]
@@ -184,6 +187,8 @@ interrupt = (r'(?=[ \t]*(?:\n|\Z)|[ \t]*(?:`{3,}|:{3,}|%{3,}'
              r'|%%[ \t]*#(?:region[ \t]+[A-Za-z_][\w-]*'
              r'|endregion(?:[ \t]+[A-Za-z_][\w-]*)?)[ \t]*$))')
 rules['paragraph'][0] = changed(rules['paragraph'][0], r'\n' + interrupt)
+rules['paragraph'].insert(1, (old._Marked('plus', r'(\n)(?=\+[ \t]*$)'), Text, '#pop'))
+rules['paragraph'].insert(2, (old._Marked('region-ends', r'(\n)'), Text, '#pop'))
 
 table = rules['tablerow']
 for index in (1, 4, 5, 6):
@@ -197,9 +202,16 @@ rules['nested'].pop(0)
 # A definition sits outside every container, so after a marker it is prose.
 rules['nested'].insert(0, (r'\A(?=' + DEFINITION[1:] + r')', old._silent, 'paragraph'))
 
+# The raw marker behind a plain code span (C2-I-021).
+RAW_TOKENS = (Punctuation, String.Backtick, Punctuation, Punctuation, Keyword.Type, Punctuation, Text)
+rules['opencode'].insert(0, (old._Raw(r'(?<!`)(`+)(?!`)', r'([\s\S]*?)(\1)', reach='paragraph'),
+                             bygroups(*RAW_TOKENS)))
+
 # After the code spans. Glued attribute blocks are text: a use carries none.
 inline.insert(7, (SNIPPET_USE + r'((?:' + old._SPAN_ATTRS + r')*)',
                   bygroups(Punctuation, Text, Name.Variable, Text, Punctuation, Text)))
+
+inline.insert(3, (old._Raw(r'(?<!`)(`+)(?!`)', r'([^\n]*?)(\1)'), bygroups(*RAW_TOKENS)))
 
 # A term continues on the indented lines below it (C2-B-047).
 rules['termtail'].insert(0, (old._LabelLine(r'^[ \t]+[^ \t\n][^\n]*'), Generic.Subheading))
@@ -219,8 +231,8 @@ block.insert(next(n for n, rule in enumerate(block) if rule[1:] == heading[1:]),
     bygroups(Text, Text, Punctuation, Text, using(this, state='headinglines'))))
 rules['captionlines'] = [(r'\n', Text)] + rules['caption'][2:]
 block.insert(next(n for n, rule in enumerate(block) if rule[1:] == caption[1:]), (
-    r'^(?<!\n\n)((?:\A﻿)?)([ \t]*)(\^)([ \t]+)' + CONTINUED,
-    bygroups(Text, Text, Punctuation.Caption, Text, using(this, state='captionlines'))))
+    old._Marked('captions', r'^(([ \t]*))(\^)([ \t]+)' + CONTINUED),
+    bygroups(Text, None, Punctuation.Caption, Text, using(this, state='captionlines'))))
 
 # Extension names never end in `-` or `_`, and a colon directly behind another
 # colon starts no inline extension unless the first one is escaped (C2-I-094,
