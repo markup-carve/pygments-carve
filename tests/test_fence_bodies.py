@@ -182,13 +182,18 @@ def test_a_backtick_in_the_info_string_opens_no_fence():
     assert (Generic.Strong, 'b') in lex('~~~js `x`\n*b*\n~~~\n')
 
 
+def test_a_plus_attaches_to_the_fence_of_the_item():
+    assert '*x*' in code('- ```\n+\n%% #region café\n*x*\n')
+
+
 @pytest.mark.parametrize('source', [
     '- a\n\n ```\n foo\n+\n*x*\n',
     '10. a\n\n  ```\n  foo\n+\n*x*\n  ```\n',
-    '- ```\n+\n%% #region café\n*x*\n',
 ])
-def test_a_plus_attaches_to_any_fence_of_the_item(source):
-    assert '*x*' in code(source)
+def test_a_plus_ends_a_fence_left_of_the_item_content(source):
+    """C2-B-256."""
+    assert '*x*' not in code(source)
+    assert (Generic.Strong, 'x') in lex(source)
 
 
 @pytest.mark.parametrize('line', ['', '%% note'])

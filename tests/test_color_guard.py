@@ -3,7 +3,7 @@
 import time
 
 import pytest
-from pygments.token import Generic, String, Text
+from pygments.token import Error, Generic, String, Text
 
 from pygments_carve import CarveLexer
 
@@ -50,6 +50,12 @@ def marks(source):
     ('> +\nb', '>'),
     ('b\n> q\n+\nc', ''),
     ('```\n- a\n+\nb\n```', '``` ```'),
+    # it ends a body that opens left of the item's content (C2-B-256)
+    ('- a\n\n ```\n y\n+\nx', '- ``` +'),
+    ('- a\n\n  ```\n  y\n+\nx', '- ```'),
+    ('1. a\n\n  ```\n  y\n+\nx', '1. ``` +'),
+    ('1. a\n\n  %%%%\n+\nx', '1. %%%% +'),
+    ('- a\n\n ```\n y\n\n+\nx', '- ```'),
     # an `i.` goes on with an alphabetic list and starts a Roman one (C2-B-049)
     ('a. +\ni. y', 'a. i.'),
     ('i. +\na. y', 'i. + a.'),
@@ -77,6 +83,7 @@ def marks(source):
     ('- a\n\n  > b\n- c', '- > -'),
     ('[^n]: a\n  - b\n- c\n\n[^n]', '[^ n ]: - - [^ n ]'),
     ('[^n]: a\n- b\n\n[^n]', '[^ n ]: [^ n ]'),
+    ('[^n]: - a\n- b\n\n[^n]', '[^ n ]: - [^ n ]'),
     (':: a\n: b\n  - c', ':: : -'),
     (':: a\n: b\n- c', ':: :'),
     # the raw marker behind a code span (C2-I-021)
@@ -131,6 +138,18 @@ def marks(source):
     ('a\n\n^ x', ''),
     ('a\n^ x', ''),
     ('# a\n^ x', '#'),
+    # a quote that goes on keeps its mark, and only the list marker is text
+    ('> a\n> - b', '> >'),
+    ('> a\n> > - b', '> >'),
+    ('> > a\n> - b', '> > >'),
+    # below a closed block a list starts at any value
+    ('- a\n+\n# h\n2. +\nx', '- + # 2. +'),
+    ('- a\n+\np\n2. +\nx', '- +'),
+    # a new list below three blank lines or a quote does not take the old style
+    ('a. x\n\n\n\ni. +\nj. y', 'a. i. + j.'),
+    ('a. x\n\n\ni. +\nj. y', 'a. i. j.'),
+    ('a. x\n\n> q\n\ni. +\nj. y', 'a. > i. + j.'),
+    ('> a. x\n\n> i. +\n> j. y', '> a. > i. + > j.'),
     ('::: note\na\n:::\n^ x', '::: note :::'),
     ('- | a |\n^ x', '- | |'),
 ])
@@ -138,10 +157,17 @@ def test_marks(source, expected):
     assert marks(source + '\n') == expected
 
 
+@pytest.mark.parametrize('title', ['"T"', "'T'", r'"T \" x"'])
+def test_attributes_with_quotes_follow_a_title_on_its_own_line(title):
+    tokens = list(CarveLexer().get_tokens('[a]: /u\n  ' + title + ' {title="q"}\n'))
+    assert title in [value for _, value in tokens]
+    assert not [value for kind, value in tokens if kind is Error]
+
+
 @pytest.mark.parametrize('line', [
     '- a\n+\n# H\n', '- a\n+\nb\n+\n', '- +\nb\n', '> a\n+\n', '+\n', '- + + + + ', '`a`{=h} ', '`a`{=h', '| a |\n^ x\n',
     '> a\n^ x\n', '^ x\n', '- a\n+\n```\nx\n```\n', '::: figure\n', '- a\n+\n%% c\n', '- a\n+\n```\n', '- ::: a\n+\n', '::: figure' + ' ' * 1900 + '"T"\n',
-    'a. x\ni. y\n+\nb\n', '> a\n- b\n', '- a\n> b\n', '[a]: /u\n  "t"\n', '*[B]: a\n  - b\n',
+    'a. x\ni. y\n+\nb\n', '> a\n- b\n', '- a\n> b\n', '- > 1. a\n\n', '> a\n> > - b\n', '[a]: /u\n  "t"\n', '*[B]: a\n  - b\n',
 ])
 def test_time_is_linear(line):
     def cost(size):
