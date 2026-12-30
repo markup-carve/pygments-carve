@@ -176,6 +176,8 @@ block.insert(1, (old._Marked('plus', r'^()(\+)([ \t]*)$'), bygroups(None, Punctu
 block.insert(1, (old._Marked('plus', r'^([ \t]*(?:[^ \t\n]+[ \t]+)+)(\+)([ \t]*)$'),
                  bygroups(using(this, state='markerrun'), Punctuation, Text)))
 
+block.insert(1, (old._Continued(), old._Continued.tokens))
+
 for index in (23, 24, 27, 29, 30):
     rule = old._BaseCarveLexer.tokens['block'][index]
     block[block.index(rule)] = changed(rule, code_only(rule[0]))
