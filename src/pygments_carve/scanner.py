@@ -2077,7 +2077,8 @@ def _absorbed(text, line):
             root = line
             while root and text[root] in ' \t\n':
                 root = text.rfind('\n', 0, root - 1) + 1
-            memo[line] = root != line and not _NOTE_DEFINITION.match(text, root)
+            memo[line] = text[line] in ' \t' if text[root] in ' \t\n' else (
+                root != line and not _NOTE_DEFINITION.match(text, root))
             break
         above = text.rfind('\n', 0, line - 1) + 1
         if _CAPTION_LINE.match(text, above):

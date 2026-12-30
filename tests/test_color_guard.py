@@ -96,6 +96,10 @@ def marks(source):
     # a line of paragraph text or an empty marker holds no fence
     ('a\n- c\n ```\n x\n+\nd\n```', '``` ```'),
     ('- \n ```\n x\n+\nd\n```', '``` ```'),
+    # a definition line below an indented paragraph is text
+    ('  p\n[^n]: a', ''),
+    ('\n  p\n[^n]: - a\n\nb', ''),
+    ('\n[^n]: a', '[^ n ]:'),
     # a colon line below no term is text
     (' : - a\n- u', ''),
     (': - u\n- h\n+\n%', ''),
