@@ -32,8 +32,12 @@ def marks(source):
     ('- a\n+\nb\n- c\n- d', '- + - -'),
     ('- +\nb\n- c', '- + -'),
     ('- a\n\n  {.x}\n+\nb', '- {.x} +'),
+    ('- ::: note\n  - b\n  :::\n+\nc', '- ::: note - ::: +'),
+    ('i. a\n+\nb\nii. c', 'i. + ii.'),
     # a `+` that is text
     ('::: note\n- a\n:::\n+\nb', '::: note - :::'),
+    ('- a\n\nb\n+\nc', '-'),
+    ('i. a\n+\nb\nj. c', 'i. +'),
     ('- a\n+\n::: note\n# b\n+\nc\n:::', '- + ::: note # :::'),
     ('- a\n  +\n{{ file.crv }}', '-'),
     ('a\n+\nb', ''),
@@ -68,6 +72,10 @@ def marks(source):
     ('- > a\n  > b\n  ^ x', '- > > ^'),
     ('- > a\n  > b\n^ x', '- > >'),
     ('::: figure "T"\n![i](u)\n:::\n^ x', '::: figure "T" ![i] ( u ) :::'),
+    ('1. ```\n  x\n  ```\n  ^ x', '1. ``` ``` ^'),
+    ('::: figure a\n![i](u)\n:::\n^ x', '::: figure ![i] ( u ) ::: ^'),
+    ('- >a\n  ^ x', '-'),
+    ('- > a\n  >\n  b\n  ^ x', '- > >'),
     ('^ x', ''),
     ('^ x\n  y', ''),
     ('\n^ x', ''),
@@ -83,7 +91,7 @@ def test_marks(source, expected):
 
 @pytest.mark.parametrize('line', [
     '- a\n+\n# H\n', '- a\n+\nb\n+\n', '- +\nb\n', '> a\n+\n', '+\n', '- + + + + ', '`a`{=h} ', '`a`{=h', '| a |\n^ x\n',
-    '> a\n^ x\n', '^ x\n', '- a\n+\n```\nx\n```\n', '::: figure\n', '- a\n+\n%% c\n', '- a\n+\n```\n',
+    '> a\n^ x\n', '^ x\n', '- a\n+\n```\nx\n```\n', '::: figure\n', '- a\n+\n%% c\n', '- a\n+\n```\n', '- ::: a\n+\n', '::: figure' + ' ' * 1900 + '"T"\n',
 ])
 def test_time_is_linear(line):
     def cost(size):
