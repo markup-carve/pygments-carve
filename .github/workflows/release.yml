@@ -406,7 +406,7 @@ jobs:
             -X POST https://pypi.org/_/oidc/mint-token \
             -H 'Content-Type: application/json' \
             -d "{\"token\":\"${assertion}\"}")" || {
-              echo "::error::PyPI refused the OIDC assertion. Register a trusted publisher - a PENDING publisher, since pygments-carve does not exist on PyPI yet - for markup-carve/pygments-carve, workflow release.yml, with the environment field left EMPTY."
+              echo "::error::PyPI refused the OIDC assertion. Check the trusted publisher for markup-carve/pygments-carve, workflow release.yml, with the environment field left EMPTY."
               printf '%s\n' "$response" >&2
               exit 1
             }

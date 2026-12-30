@@ -11,7 +11,7 @@ A Pygments lexer for Carve 0.2 source, for editors and tools that use Pygments. 
 Requires Python 3.9 or later and Pygments 2.12 or later.
 
 ```sh
-pip install git+https://github.com/markup-carve/pygments-carve
+pip install pygments-carve
 ```
 
 ## Usage
