@@ -762,6 +762,28 @@ class _Code(_Scan):
         return _CodeScan(self, flags)
 
 
+class _RawScan(_CodeScan):
+
+    def end(self, text, opened):
+        close = super().end(text, opened)
+        found = close and _RAW_MARKER.match(text, close)
+        return found.end() if found else None
+
+
+class _Raw(_Code):
+    """A plain code span with the raw marker glued to it (C2-I-021)."""
+
+    def __init__(self, opener, rest, reach='line'):
+        super().__init__(opener, rest + _RAW_MARKER.pattern, reach)
+
+    def matcher(self, flags):
+        return _RawScan(self, flags)
+
+
+#: Attributes glued to the marker are text (C2-I-036).
+_RAW_MARKER = re.compile(r'(\{)(' + _RAW_FORMAT + r')(\})((?:' + _SPAN_ATTRS + ')*)')
+
+
 #: One quote marker, which ends its line or has a space after it.
 _QUOTE_MARK = r'(?:[ \t]*>(?: |$))'
 

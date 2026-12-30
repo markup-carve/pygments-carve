@@ -197,9 +197,16 @@ rules['nested'].pop(0)
 # A definition sits outside every container, so after a marker it is prose.
 rules['nested'].insert(0, (r'\A(?=' + DEFINITION[1:] + r')', old._silent, 'paragraph'))
 
+# The raw marker behind a plain code span (C2-I-021).
+RAW_TOKENS = (Punctuation, String.Backtick, Punctuation, Punctuation, Keyword.Type, Punctuation, Text)
+rules['opencode'].insert(0, (old._Raw(r'(?<!`)(`+)(?!`)', r'([\s\S]*?)(\1)', reach='paragraph'),
+                             bygroups(*RAW_TOKENS)))
+
 # After the code spans. Glued attribute blocks are text: a use carries none.
 inline.insert(7, (SNIPPET_USE + r'((?:' + old._SPAN_ATTRS + r')*)',
                   bygroups(Punctuation, Text, Name.Variable, Text, Punctuation, Text)))
+
+inline.insert(3, (old._Raw(r'(?<!`)(`+)(?!`)', r'([^\n]*?)(\1)'), bygroups(*RAW_TOKENS)))
 
 # A term continues on the indented lines below it (C2-B-047).
 rules['termtail'].insert(0, (old._LabelLine(r'^[ \t]+[^ \t\n][^\n]*'), Generic.Subheading))
