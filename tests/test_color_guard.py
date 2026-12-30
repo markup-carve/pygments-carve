@@ -83,7 +83,12 @@ def marks(source):
     ('- a\n\n  > b\n- c', '- > -'),
     ('[^n]: a\n  - b\n- c\n\n[^n]', '[^ n ]: - - [^ n ]'),
     ('[^n]: a\n- b\n\n[^n]', '[^ n ]: [^ n ]'),
-    ('[^n]: - a\n- b\n\n[^n]', '[^ n ]: - [^ n ]'),
+    ('[^n]: - a\n- b\n\n[^n]', '[^ n ]: - - [^ n ]'),
+    # a footnote opens with a list or a quote; an abbreviation holds only text
+    ('[^n]: > a', '[^ n ]: >'),
+    ('[^n]: 1. a', '[^ n ]: 1.'),
+    ('[^n]: A. Smith', '[^ n ]:'),
+    ('*[B]: - a', '*[ B ]:'),
     (':: a\n: b\n  - c', ':: : -'),
     (':: a\n: b\n- c', ':: :'),
     # the raw marker behind a code span (C2-I-021)

@@ -3501,7 +3501,7 @@ class _BaseCarveLexer(RegexLexer, metaclass=_ScanMeta):
             # there would pop the root state - and an unpopped body swallows
             # every block construct in the rest of the document.
             (_Definition(r'^((?:\A\ufeff)?)(\[\^)(?=[^\]\n]*[^\s\]])((?:\\.|[^\[\]\\\n])+)(\]:)( )(?![ \t]*$)(?! *%%%)'),
-             bygroups(Text, Punctuation, Name.Label, Punctuation, Text), 'defbody'),
+             bygroups(Text, Punctuation, Name.Label, Punctuation, Text), 'notebody'),
             # An abbreviation, and a link reference below it, also only at
             # column 0 outside every container and open paragraph.
             (_Definition(r'^((?:\A\ufeff)?)(\*\[)([A-Za-z0-9]+)(\]:)( )(?![ \t]*$)'),
@@ -3728,7 +3728,6 @@ class _BaseCarveLexer(RegexLexer, metaclass=_ScanMeta):
             (r'[ \t]+', Text),
         ],
 
-        # A definition's body: inline content that ends with its line.
         # The title and the attributes of a link definition on a line below it.
         'definitiontail': [
             (_ATTRS_ONE, Name.Attribute),
@@ -3737,6 +3736,14 @@ class _BaseCarveLexer(RegexLexer, metaclass=_ScanMeta):
             (r'[ \t]+', Text),
         ],
 
+        # A footnote's first line can open a list or a quote.
+        'notebody': [
+            (r'(?<=\]: )(?=(?:>|(?:[-*]|' + _ORDERED + r'|\.)(?:' + _ATTRS + r')?) +[^ \t\n])'
+             r'(?![^\n]*(?:`{3}|%{3}))[^\n]+', using(this, state='nested')),
+            include('defbody'),
+        ],
+
+        # A definition's body: inline content that ends with its line.
         'defbody': [
             (r'$', Text, '#pop'),
             (r'(?<=\]: )\+(?=[ \t]*$)', _definition_plus),
