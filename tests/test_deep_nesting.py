@@ -1,5 +1,7 @@
 """Nested same-lexer runs must not depend on Python's recursion limit."""
 
+import time
+
 import pytest
 from pygments.token import Error, Generic, Number, Punctuation
 
@@ -18,3 +20,10 @@ def test_deep_same_lexer_nesting(source, expected):
     assert ''.join(value for _, value in tokens) == source
     assert not any(token in Error for token, _ in tokens)
     assert any(token is expected for token, _ in tokens)
+
+
+def test_a_line_of_alternating_markers_stays_cheap():
+    """Each level lexes the rest of the line again, so no rule may walk it."""
+    started = time.process_time()
+    list(CarveLexer().get_tokens('- > ' * 2000 + 'x\n'))
+    assert time.process_time() - started < 5

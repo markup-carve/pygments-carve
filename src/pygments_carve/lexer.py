@@ -19,6 +19,7 @@ class CommentFenceScan2(old._CommentFenceScan):
         depth = old._fence_depth(opened.group(3))
         base = old._line_prefix(text, line, opened.start(5))[2]
         column = old._column(text, line, opened.start(5))
+        left = self.scan.own_line and not depth and column < old._fence_column(text, line)[1]
         if self.scan.own_line:
             owner, verse = old._owner_column(text, line, column, depth, base)
             if verse and column - owner > 3:
@@ -42,6 +43,9 @@ class CommentFenceScan2(old._CommentFenceScan):
             stop = len(text) if stop == -1 else stop
             if closer.match(text, at, stop):
                 return self._held(text, line, stop)
+            if left and old._PLUS_ATTACHES.match(text, at) and text[text.rfind('\n', 0, at - 1) + 1:at].strip():
+                # The `+` ends a body that opens left of the item's content (C2-B-256).
+                return self._held(text, line, at)
             found, width, _, indent = old._line_prefix(text, at, stop)
             if not text.startswith('%%', at + width):
                 if found < depth or (at + width < stop and indent < column):
@@ -173,8 +177,10 @@ for index in sorted(removed_block, reverse=True):
     block.remove(old._BaseCarveLexer.tokens['block'][index])
 
 block.insert(1, (old._Marked('plus', r'^()(\+)([ \t]*)$'), bygroups(None, Punctuation, Text)))
-block.insert(1, (old._Marked('plus', r'^([ \t]*(?:[^ \t\n]+[ \t]+)+)(\+)([ \t]*)$'),
+block.insert(1, (old._Marked('plus', r'^([ \t]*(?:[^ \t\n]+[ \t]+)+)(\+)([ \t]*)$', '+'),
                  bygroups(using(this, state='markerrun'), Punctuation, Text)))
+
+block.insert(1, (old._Continued(), old._Continued.tokens))
 
 for index in (23, 24, 27, 29, 30):
     rule = old._BaseCarveLexer.tokens['block'][index]
