@@ -15,43 +15,14 @@ class CommentFenceScan2(old._CommentFenceScan):
     """End only on a full closer line of at least the opener's width."""
 
     def end(self, text, opened):
-        line = opened.start(2)
-        depth = old._fence_depth(opened.group(3))
-        base = old._line_prefix(text, line, opened.start(5))[2]
-        column = old._column(text, line, opened.start(5))
-        left = self.scan.own_line and not depth and column < old._fence_column(text, line)[1]
-        if self.scan.own_line:
-            owner, verse = old._owner_column(text, line, column, depth, base)
-            if verse and column - owner > 3:
-                return None
-            column = owner
-        elif opened.group(4).startswith('[^'):
-            column = old._column(text, line, opened.start(4)) + 2
-        else:
-            last = None
-            for last in old._LIST_MARKER.finditer(opened.group(3)):
-                pass
-            if last and last.group(1) and not opened.group(3)[last.end():].strip():
-                column = old._column(text, line, opened.start(3) + last.end(1) - 3)
-        closer = re.compile(r'(?:[ \t]*> ){0,%d}[ \t]*%%{%d,}[ \t]*$'
-                            % (depth, len(opened.group(5))))
-        at = opened.end()
-        if not opened.group(7):
-            return self._held(text, line, at)
-        while at < len(text):
-            stop = text.find('\n', at)
-            stop = len(text) if stop == -1 else stop
-            if closer.match(text, at, stop):
-                return self._held(text, line, stop)
-            if left and old._PLUS_ATTACHES.match(text, at) and text[text.rfind('\n', 0, at - 1) + 1:at].strip():
-                # The `+` ends a body that opens left of the item's content (C2-B-256).
-                return self._held(text, line, at)
-            found, width, _, indent = old._line_prefix(text, at, stop)
-            if not text.startswith('%%', at + width):
-                if found < depth or (at + width < stop and indent < column):
-                    return self._held(text, line, at)
-            at = stop + 1
-        return self._held(text, line, len(text))
+        if opened.end() == len(text):
+            return opened.end()
+        old._line_states(text)
+        content, end = old._indexes(text)['comment-ends'].get(opened.start(2), (None, None))
+        if content == opened.start(5):
+            return end
+        # A line of its own is a closer whose opener stands in a heading or behind text.
+        return opened.end(6) if self.scan.own_line else None
 
 
 class CommentFence2(old._CommentFence):
@@ -89,7 +60,7 @@ def code_only(pattern):
 rules = {state: list(entries) for state, entries in old._BaseCarveLexer.tokens.items()}
 block = rules['block']
 
-for state, indices in [('block', (1, 19)), ('deflist', (5,))]:
+for state, indices in [('block', (1, 18)), ('deflist', (5,))]:
     for index in indices:
         original = old._BaseCarveLexer.tokens[state][index]
         scan = original[0]
@@ -108,27 +79,22 @@ for index in (3, 4):
 for index in (5, 6):
     rule = old._BaseCarveLexer.tokens['block'][index]
     block[block.index(rule)] = changed(rule, code_only(rule[0]))
-for state, index in [('block', 7), ('block', 8), ('deflist', 3)]:
-    rule = old._BaseCarveLexer.tokens[state][index]
-    scan = rule[0]
-    entries = rules[state]
-    entries[entries.index(rule)] = changed(rule, old._ContainerFence(code_only(scan.opener), scan.quoted))
 
 # Quote and line-block fence labels use a quoted title in 0.2.
-block.insert(block.index(old._BaseCarveLexer.tokens['block'][9]),
-             (r'^(' + old._MARGIN + r')(:{3,})([ \t]*)([|>\\])( +)("[^"\n]*")',
+block.insert(block.index(old._BaseCarveLexer.tokens['block'][8]),
+             (r'^(' + old._MARGIN + r')(:{3,})( +)([|>\\])( +)("[^"\n]*")',
               bygroups(Text, Punctuation, Text, old.Operator, Text, String.Double)))
 
-heading = old._BaseCarveLexer.tokens['block'][12]
+heading = old._BaseCarveLexer.tokens['block'][11]
 block[block.index(heading)] = changed(
     heading, r'^(' + old._MARGIN + r')((?:#{1,6}|={1,6}))( )(?=[^ \t\n])')
-break_rule = old._BaseCarveLexer.tokens['block'][13]
+break_rule = old._BaseCarveLexer.tokens['block'][12]
 block[block.index(break_rule)] = changed(break_rule, r'^' + old._MARGIN + r'\*{3,}[ \t]*$')
-caption = old._BaseCarveLexer.tokens['block'][11]
+caption = old._BaseCarveLexer.tokens['block'][10]
 block[block.index(caption)] = changed(caption, old._Marked('captions', r'^(' + old._MARGIN + r')(\^)([ \t]+)'))
 
 # A one-line attribute block can wait for the next block. A wrapped one is text.
-attribute = old._BaseCarveLexer.tokens['block'][34]
+attribute = old._BaseCarveLexer.tokens['block'][33]
 attribute_at = block.index(attribute)
 block[attribute_at] = changed(
     attribute, old._AttrsLine(r'^(' + old._MARGIN + r')(' + old._ATTRS
@@ -164,15 +130,15 @@ block[attribute_at:attribute_at] = [
 
 # A header mark is still structural. Glued alignment marks and GFM separator
 # rows are ordinary cell content in 0.2.
-header = old._BaseCarveLexer.tokens['block'][32]
+header = old._BaseCarveLexer.tokens['block'][31]
 HEADER_MARK = r'\|=(?=[ \t{<>?~|]|$)'
 block[block.index(header)] = changed(
     header, r'^(' + old._MARGIN + r')(' + HEADER_MARK + r')()(?=' + old._ROW_END + r')')
-cell = old._BaseCarveLexer.tokens['block'][33]
+cell = old._BaseCarveLexer.tokens['block'][32]
 block[block.index(cell)] = changed(cell, r'^(' + old._MARGIN + r')(\|)()(?=' + old._ROW_END + r')')
 
 # These read a `+` by its column. In 0.2 the lines above it decide.
-removed_block = {14, 15, 21, 22, 25, 26, 28}
+removed_block = {13, 14, 20, 21, 24, 25, 27}
 for index in sorted(removed_block, reverse=True):
     block.remove(old._BaseCarveLexer.tokens['block'][index])
 
@@ -182,13 +148,13 @@ block.insert(1, (old._Marked('plus', r'^([ \t]*(?:[^ \t\n]+[ \t]+)+)(\+)([ \t]*)
 
 block.insert(1, (old._Continued(), old._Continued.tokens))
 
-for index in (23, 24, 27, 29, 30):
+for index in (22, 23, 26, 28, 29):
     rule = old._BaseCarveLexer.tokens['block'][index]
     block[block.index(rule)] = changed(rule, code_only(rule[0]))
 
 # Only fences, rows, star breaks, valid region lines and blank lines interrupt
 # a plain paragraph. Heading, quote and attribute lines are lazy text.
-interrupt = (r'(?=[ \t]*(?:\n|\Z)|[ \t]*(?:`{3,}|:{3,}|%{3,}'
+interrupt = (r'(?=[ \t]*(?:\n|\Z)|[ \t]*(?:`{3,}|' + old._COLONS + r'|%{3,}'
              r'|\|(?=' + old._ROW_END + r')|\*{3,}[ \t]*$'
              r'|%%[ \t]*#(?:region[ \t]+[A-Za-z_][\w-]*'
              r'|endregion(?:[ \t]+[A-Za-z_][\w-]*)?)[ \t]*$))')
@@ -229,8 +195,10 @@ rules['caption'].insert(1, (r'\n[ \t]*\^[ \t]', Generic.Subheading.Caption))
 
 
 # A heading or caption label continues on each line directly below it that is
-# indented past its marker (C2-B-047). `\2` is the marker's own indent.
-CONTINUED = r'([^\n]*(?:\n\2[ \t]+[^ \t\n][^\n]*)+)'
+# indented past its marker (C2-B-047) that starts no fence, div, row or break.
+# `\2` is the marker's own indent.
+CONTINUED = (r'([^\n]*(?:\n\2[ \t]+(?!`{3,}|%{3,}|' + old._COLONS + r'|\*{3,}[ \t]*$|\|(?=' + old._ROW_END
+             + r'))[^ \t\n][^\n]*)+)')
 rules['headinglines'] = [(r'\n', Text)] + rules['heading'][1:]
 block.insert(next(n for n, rule in enumerate(block) if rule[1:] == heading[1:]), (
     r'^((?:\A﻿)?)([ \t]*)(#{1,6}|={1,6})( )(?=[^ \t\n])' + CONTINUED,
@@ -239,6 +207,16 @@ rules['captionlines'] = [(r'\n', Text)] + rules['caption'][2:]
 block.insert(next(n for n, rule in enumerate(block) if rule[1:] == caption[1:]), (
     old._Marked('captions', r'^(([ \t]*))(\^)([ \t]+)' + CONTINUED),
     bygroups(Text, None, Punctuation.Caption, Text, using(this, state='captionlines'))))
+
+# Below an open paragraph a heading line is text (C2-B-024): it takes the color
+# of the quote it is in, and it ends no description list.
+LAZY_HEADING = r'(?:#{1,6}|={1,6}) [^ \t\n]'
+lazy_heading = (old._LazyHeading(r'^([ \t]*)(?=' + LAZY_HEADING + r')'), Text, 'lazyline')
+rules['lazyline'] = [(r'(?=\n)|\Z', Text, '#pop'), *rules['inline']]
+block[2:2] = [lazy_heading, (
+    old._LazyHeading(r'^([ \t]*(?:> [ \t]*)*)(>)(?= [ \t]*' + LAZY_HEADING + r')'),
+    bygroups(using(this, state='markerrun'), Punctuation), 'quoteline')]
+rules['deflist'].insert(0, lazy_heading)
 
 # Extension names never end in `-` or `_`, and a colon directly behind another
 # colon starts no inline extension unless the first one is escaped (C2-I-094,
@@ -253,7 +231,7 @@ inline[inline.index(role)] = changed(role, old._Scan(
 # (C2-B-238). A backslash escape or a code span in the label hides a bracket.
 LEAF_LABEL = old._label(inner=r'`[^`\n]*`|[^\[\]\\\n]|\\.')
 rules['leaflabel'] = [(r'\[|\]', Punctuation)] + rules['rolebody'][2:]
-block.insert(block.index(old._BaseCarveLexer.tokens['block'][9]), (
+block.insert(block.index(old._BaseCarveLexer.tokens['block'][8]), (
     r'^(' + old._MARGIN + r')(::)(' + EXTENSION_NAME + r')(' + LEAF_LABEL + r')((?:'
     + old._SPAN_ATTRS + r')*)([ \t]*)$',
     bygroups(Text, Punctuation, Name.Function, using(this, state='leaflabel'),
@@ -265,7 +243,7 @@ TYPED_BODY = (r'(---)( ?)([A-Za-z0-9]+)([ \t]*)(\n|\Z)((?:[^\n]*\n)*?)'
               r'(?:(---)([ \t]*)(?=\n|\Z)|([^\n]*)\Z)')
 TYPED_TOKENS = (Punctuation, Text, Keyword.Type, Text, Text,
                 Comment.Special, Punctuation, Text, Comment.Special)
-metadata_at = block.index(old._BaseCarveLexer.tokens['block'][9])
+metadata_at = block.index(old._BaseCarveLexer.tokens['block'][8])
 block[metadata_at:metadata_at] = [
     (r'(?<=\n\n)^' + TYPED_BODY, bygroups(*TYPED_TOKENS)),
     (r'^([ \t]+\n)' + TYPED_BODY, bygroups(Text, *TYPED_TOKENS)),
@@ -273,11 +251,11 @@ block[metadata_at:metadata_at] = [
 ]
 
 # Ordered markers take a task box too, after the spaces they need (C2-B-046).
-task = block.index(next(rule for rule in block if rule[1:] == old._BaseCarveLexer.tokens['block'][24][1:]))
+task = block.index(next(rule for rule in block if rule[1:] == old._BaseCarveLexer.tokens['block'][23][1:]))
 block.insert(task, (
     code_only(r'^(' + old._MARGIN + r')(?:((?:' + old._ORDERED_ONE + '|' + old._DOT + r')(?:' + old._ATTRS + r')?)( )'
               r'|(' + old._ORDERED_TWO + r'(?:' + old._ATTRS + r')?)(  ))'
-              r'(\[[ xX_>?/!-]\])(?= +[ \t]*[^ \t\n])' + old._TASK_TAIL),
+              r'(\[[ xX_>?/!-]\])(?= +[ \t]*[^ \t\n])' + old._NESTED_TAIL),
     bygroups(Text, Number.Integer, Text, Number.Integer, Text, Name.Constant, Text,
              old.using(old.this, state='nested'))))
 
