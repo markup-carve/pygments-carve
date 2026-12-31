@@ -1,0 +1,2 @@
+# setuptools adds only tests/test*.py by itself, not the helpers they import.
+recursive-include tests *.py

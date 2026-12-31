@@ -262,7 +262,10 @@ jobs:
           # herestring, not a pipe, for the same reason.
           listing="$(tar tzf "$sdist" | sort)"
           printf '%s\n' "$listing"
-          for required in pyproject.toml LICENSE README.md src/pygments_carve/lexer.py; do
+          # Every test file of the checkout, so a new helper cannot be left out.
+          tests="$(git ls-files 'tests/*.py')"
+          [ -n "$tests" ] || { echo "no test files in the checkout" >&2; exit 1; }
+          for required in pyproject.toml LICENSE README.md src/pygments_carve/lexer.py $tests; do
             if ! grep -qx "pygments_carve-[^/]*/${required}" <<<"$listing"; then
               echo "sdist is missing ${required}" >&2
               exit 1
@@ -310,6 +313,18 @@ jobs:
           # cases come from here and the code under test comes from the wheel.
           # pyproject puts only `tests` on pythonpath, never `src`.
           "$gate" -m pytest -q tests
+
+      # What a from-source user runs: the sdist's own tests, unpacked away from
+      # the checkout. CI is unset because test_spec_02.py skips without its
+      # corpus only outside CI, and the sdist does not carry that corpus.
+      - name: The unpacked sdist runs its own tests
+        run: |
+          set -euo pipefail
+          gate="$PWD/.gate/bin/python"
+          unpacked="$(mktemp -d -p "$RUNNER_TEMP")"
+          tar xzf dist/*.tar.gz -C "$unpacked" --strip-components=1
+          cd "$unpacked"
+          env -u CI "$gate" -m pytest -q tests
 
   notes-gate:
     name: The release notes match this version's changelog
