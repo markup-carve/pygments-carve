@@ -379,3 +379,39 @@ def test_a_quote_mark_in_a_note_label_is_no_quote(label):
 ])
 def test_which_container_a_marker_is_read_in(source, number, expected):
     assert line_kinds(source, number) == expected
+
+
+@pytest.mark.parametrize('source', ['- a\n  - [ ] ', '- [x] ', '> 1. [ ] ', '- a\n+\n- [ ] '])
+def test_a_task_box_at_the_end_of_the_text(source):
+    tokens = CarveLexer(ensurenl=False).get_tokens(source)
+    assert ''.join(value for _, value in tokens) == source
+
+
+@pytest.mark.parametrize('source, number, expected', [
+    # The next description ends a fence of the one above it, in a quote too.
+    ('> :: t\n> : a\n>   %%%\n>   hidden\n> : visible\n', 4, 'p t ttttttt'),
+    ('> :: t\n> : a\n>\n>   ```\n>   x\n> : b\n', 5, 'p t t'),
+    # A div is no description, though it starts with a colon.
+    ('> :: t\n> :::\n> : ::: |\n>   %%%\n> b\n', 4, 'p p'),
+    # A line of a heading opens no line block.
+    ('# H\n  > ::: |\n> - > # H\n', 2, 'p p p p h'),
+    # A `+` that attaches to an item in a quote leaves the list around the quote open.
+    ('- > - a\n+\nb\n- c\n- d\n', 3, 'p t'),
+    ('- > - a\n+\nb\n- c\n- d\n', 4, 'p t'),
+    ('- > - a\n+\nb\n  %%%\nx\n', 4, 't'),
+    # A marker in a continued term holds no fence.
+    (':: t\n  - x\n    %%%\n  > a\n    %%%\nx\n', 3, '  p p'),
+    (':: t\n  - x\n    %%%\n  > a\n    %%%\nx\n', 5, 't'),
+    # An item below an attached paragraph takes a `+` of its own.
+    ('- +\na\n  - [ ] \n+\n# M\n', 3, 'p'),
+    ('- +\na\n  - [ ] \n+\n# M\n', 4, 'p h'),
+    # A block of its own ends a heading and a caption.
+    ('# H\n  ```\n  x\n  ```\n', 2, '  c'),
+    ('# H\n  ::: note\n  x\n  :::\n', 2, '  t'),
+    ('# H\n  | a |\n', 1, '  p t p'),
+    ('# H\n  ***\n', 1, '  ppp'),
+    ('# H\n  `a` b\n', 1, '  pcp h'),
+    ('![a](b)\n^ C\n  ```\n  x\n  ```\n', 3, '  c'),
+])
+def test_what_ends_a_label_a_description_or_an_attachment(source, number, expected):
+    assert line_kinds(source, number) == expected

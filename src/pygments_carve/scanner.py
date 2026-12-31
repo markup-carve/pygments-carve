@@ -566,6 +566,10 @@ class _PlusHosts:
         self.host = self.region = self.inner = None
         #: The quotes around the item that holds the attached block.
         self.region_depth = 0
+        #: Whether an item below the attached block ended its paragraph and can host a `+`.
+        self.moved = False
+        #: The style of the outermost list where it is outside of quotes.
+        self.around = None
         #: ``(depth, column, style, divs)`` of the open lists, outermost first. A
         #: column counts from the content edge of the quote that holds the list.
         self.lists = []
@@ -599,15 +603,17 @@ class _PlusHosts:
     def _hosts(self, paragraph):
         if self.divs > self.host_divs:
             return False
-        return paragraph is None and not self.pending if self.region else self.host is not None
+        if self.region and not self.moved:
+            return paragraph is None and not self.pending
+        return self.host is not None
 
     def _ends_region(self, line, paragraph):
         if self.divs > self.host_divs:
             return False
-        item = _SIBLING.match(line) if self.region != '>' and not self.region_depth else None
+        item = _SIBLING.match(line) if self.region != '>' and self.unquoted_item() else None
         if item:
             styles = _styles(item.group(1))
-            if self.region in styles:
+            if (self.around if self.region_depth else self.region) in styles:
                 return True
             # The list attached here goes on, or a new one starts at the root (C2-B-050).
             if self.inner:
@@ -617,10 +623,15 @@ class _PlusHosts:
             return False
         return paragraph is None and not self.pending and line[0] not in ' \t+|^' and not line.startswith('%%')
 
+    def unquoted_item(self):
+        """Whether the host of the attached block is an item outside of quotes, or in one."""
+        return not self.region_depth or self.around is not None
+
     def _attach(self, host, at):
         self.region, self.inner, self.host_divs = host, None, self.divs
         self.region_depth = self.lists[-1][0] if self.lists and host != '>' else 0
-        self.attached = []
+        self.around = self.lists[0][2] if self.lists and not self.lists[0][0] else None
+        self.attached, self.moved = [], False
         self.marks.add(at)
         self.after_plus, self.seen, self.pending = True, False, False
 
@@ -685,8 +696,9 @@ class _PlusHosts:
             self._attach(self.host, content)
         return attaches
 
-    def open_fence(self, at, stop, content, columns, marks):
-        """Find the end of the fence that opens at ``content``, if one does."""
+    def open_fence(self, at, stop, content, columns, marks, term):
+        """Find the end of the fence that opens at ``content``, if one does.
+        ``term`` is the place of the terms whose description holds it."""
         text = self.text
         opened = _FENCE_OPENER.match(text, content, stop)
         if not opened or stop == len(text):
@@ -701,6 +713,8 @@ class _PlusHosts:
         if columns:
             item = marks[-1][1][0] not in '>:[' if marks else False
         least = self._least_indents(outer, _column(text, at, content), marks)
+        if term[0] == len(least) - 1 > 0:
+            least = least[:-1] + (max(least[-1], term[1] + 1),)
         closer = _full_comment_closer(len(least) - 1, len(run)) if run[0] == '%' else None
         self.body_end, closed = _fence_end(text, stop + 1, run, least, item, left, closer)
         if closer:
@@ -1244,8 +1258,7 @@ def _line_states(text):
             pass
         elif label is not None and _continues(text, at, stop, found, label):
             goes_on = True
-            if _LONE_MARKER.match(text, body, stop):
-                flat[at] = indent
+            flat[at] = indent
             if expands:
                 continued[at] = 'expansion'
         else:
@@ -1285,7 +1298,7 @@ def _line_states(text):
             if empty or (absorbed and columns) or (
                     not absorbed and _OWN_BLOCK.match(text, inner, stop) and not _DASHES.match(text, inner, stop)) or (
                     _REGION_LINE.match(text, inner, stop)) or (
-                    text[content] == '+' and content in _tables(text)[1]):
+                    text[content:content + 1] == '+' and content in _tables(text)[1]):
                 value = None
                 if titled and columns:
                     # Behind a task box or a note label the marker stands at its own column.
@@ -1334,9 +1347,10 @@ def _line_states(text):
             begins.append(at - 1)
             if plus.region and plus.region_depth <= found:
                 plus.ends.add(at)
+                plus.moved = True
         opens = content < stop and (above is None or value is None or columns)
         starts_term = opens and text.startswith('::', content) and titled and text[content + 2:stop].strip()
-        describes = (found, indent - base) == terms.open and body < stop and text[body] == ':' and not _LONE_MARKER.match(text, body, stop)
+        describes = (found, indent - base) == terms.open and text.startswith(': ', body) and not _LONE_MARKER.match(text, body, stop)
         if opens and above is None and not goes_on and not starts_term and not _LINE_COMMENT.match(text, body):
             terms.read((text, at, found, indent - base), describes)
         written = marks = _marks(text[at:inner])
@@ -1371,11 +1385,12 @@ def _line_states(text):
             verse.divs = 0
         if plus.read(at, stop, inner, found + quotes, columns, marks, above, value):
             value, fresh = None, True
-        if plus.region and not plus.region_depth:
+        if plus.region and plus.unquoted_item():
             attached.add(at)
         if not goes_on:
-            plus.open_fence(at, stop, inner, columns, marks)
-        if text.startswith(':::', inner) and _VERSE_START.match(text, inner, stop):
+            edges = terms.open if not columns and not terms.bare and terms.open < (found, indent - base) else (-1, -1)
+            plus.open_fence(at, stop, inner, columns, marks, edges)
+        if not goes_on and text.startswith(':::', inner) and _VERSE_START.match(text, inner, stop):
             note_at = hosts.note if not found and hosts.note is not None and hosts.note < indent else -1
             owner = max(plus.item(found, indent - base), note_at)
             column = _marker_column(marks) if columns else owner + 1

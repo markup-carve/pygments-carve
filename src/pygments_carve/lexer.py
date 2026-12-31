@@ -195,9 +195,10 @@ rules['caption'].insert(1, (r'\n[ \t]*\^[ \t]', Generic.Subheading.Caption))
 
 
 # A heading or caption label continues on each line directly below it that is
-# indented past its marker (C2-B-047), but not on a comment fence. `\2` is the
-# marker's own indent.
-CONTINUED = r'([^\n]*(?:\n\2[ \t]+(?!%%%)[^ \t\n][^\n]*)+)'
+# indented past its marker (C2-B-047) that starts no fence, div, row or break.
+# `\2` is the marker's own indent.
+CONTINUED = (r'([^\n]*(?:\n\2[ \t]+(?!`{3,}|%{3,}|' + old._COLONS + r'|\*{3,}[ \t]*$|\|(?=' + old._ROW_END
+             + r'))[^ \t\n][^\n]*)+)')
 rules['headinglines'] = [(r'\n', Text)] + rules['heading'][1:]
 block.insert(next(n for n, rule in enumerate(block) if rule[1:] == heading[1:]), (
     r'^((?:\A﻿)?)([ \t]*)(#{1,6}|={1,6})( )(?=[^ \t\n])' + CONTINUED,
