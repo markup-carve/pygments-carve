@@ -27,6 +27,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - The format of raw inline content, as in `` `<b>`{=html} ``, is colored (#209).
 - The title of a link definition is colored on a line of its own (#211).
 - Long runs of attribute lines and lines of deeply mixed quote and list markers take far less time (#201, #211).
+- Validate the lexer against the published Carve 0.2.4 corpus and carve-grammars v0.2.10 (#212).
 
 ## [0.2.2] - 2026-12-15
 
