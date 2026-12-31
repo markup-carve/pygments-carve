@@ -240,7 +240,16 @@ def test_what_goes_on_below_a_line(source, number, expected):
     # A comment and a blank line do not.
     (':: t\n%% c\n\n: ```\n  x\n', 4, '  c'),
     (':: t\n\n: b\n', 2, 'p t'),
+    # A heading does, and the second line of the term does not.
+    (':: t\n\n= H\n: ```\n  x\n', 4, '  t'),
+    (':: t\n  more\n: ```\n  x\n  ```\n', 3, '  c'),
+    (':: t\n  more\n: a\n  - b\n:: u\n', 4, 'pp h'),
+    # A later term below text is one, too.
+    (':: t\n: a\n\n  c\n:: u\n\n  d\n: ```\n  x\n  ```\n', 8, '  t'),
+    (':: t\n: a\n:: u\n\n  d\n: ```\n  x\n  ```\n', 6, '  t'),
+    (':: t\n: 1. a\n:: u\n  more\n: - b\n', 4, 'p p t'),
     # The outer list goes on below a nested one.
+    (':: t\n: :: u\n  : b\n\n    c\n:: v\n: d\n', 5, 'pp h'),
     (':: t\n: a\n\n  :: u\n  : b\n\n    c\n:: v\n: d\n', 7, 'pp h'),
     (':: t\n: a\n\n  :: u\n  : b\n\n    c\n:: v\n: d\n', 8, 'p t'),
     (':: t\n: - x\n\n    :: u\n    : b\n\n      c\n:: v\n: d\n', 7, 'pp h'),

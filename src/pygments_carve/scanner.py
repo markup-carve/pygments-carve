@@ -1143,7 +1143,7 @@ def _line_states(text):
             # A nested list ends a heading or a term as it ends a paragraph.
             label = None
             del states[1][at]
-        absorbed = False
+        absorbed = titled = goes_on = False
         if text[body:stop].strip() == '':
             value = label = None
             fresh = True
@@ -1158,6 +1158,7 @@ def _line_states(text):
             # A comment-only line leaves a heading open, but no abbreviation (C2-B-137).
             pass
         elif label is not None and _continues(text, at, stop, found, label):
+            goes_on = True
             if expands:
                 continued[at] = 'expansion'
         else:
@@ -1196,7 +1197,8 @@ def _line_states(text):
                 value = found + quotes, _column(text, at, inner) if quotes else columns[-1]
                 marker = body + len(text[body:content].rstrip()) - 1
                 described = (found, _column(text, at, marker)) if text[marker] == ':' and text[marker - 1] != ']' else None
-            elif described is not None and value and found == described[0] and indent <= described[1] and (
+            elif value and ((found, indent) == terms.open or (
+                    described is not None and found == described[0] and indent <= described[1])) and (
                     titled and text.startswith('::', content) and text[content + 2:stop].strip()):
                 # The next term of the list ends the description above it.
                 value, label = None, (found, indent - base)
@@ -1231,7 +1233,7 @@ def _line_states(text):
             begins.append(at - 1)
         opens = content < stop and (above is None or value is None or columns)
         starts_term = opens and text.startswith('::', content) and titled and text[content + 2:stop].strip()
-        if opens and above is None and not starts_term and not _LINE_COMMENT.match(text, body):
+        if opens and above is None and not goes_on and not starts_term and not _LINE_COMMENT.match(text, body):
             terms.read(indent, text[body] == ':' and not _LONE_MARKER.match(text, body, stop))
         written = marks = _marks(text[at:inner])
         if columns:
@@ -1242,13 +1244,16 @@ def _line_states(text):
                 marks = marks[:n]
                 flat_notes.add(content)
                 break
+        if any(marker == ':' for _, marker in marks):
+            terms.bare = False
         if marks != written:
             # Behind a marker that is text no block opens.
             inner, described = stop, None
         elif starts_term:
             terms.start((found + quotes, _column(text, at, content)))
-        if any(marker == ':' for _, marker in marks):
-            terms.bare = False
+        elif titled and (found, indent) == terms.open and text.startswith('::', body):
+            # Below the text of a description.
+            terms.bare = True
         hosts.read(text, (content, inner), stop, (found + quotes, indent, base, edge), columns, marks, above, value)
         hosts.block = hosts.block and not captioned
         if (outside and (above is None or value is None or columns)) or len(hosts.divs) < verse.divs:
