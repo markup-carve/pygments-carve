@@ -183,7 +183,7 @@ for index in (22, 23, 26, 28, 29):
 
 # Only fences, rows, star breaks, valid region lines and blank lines interrupt
 # a plain paragraph. Heading, quote and attribute lines are lazy text.
-interrupt = (r'(?=[ \t]*(?:\n|\Z)|[ \t]*(?:`{3,}|:{3,}|%{3,}'
+interrupt = (r'(?=[ \t]*(?:\n|\Z)|[ \t]*(?:`{3,}|' + old._COLONS + r'|%{3,}'
              r'|\|(?=' + old._ROW_END + r')|\*{3,}[ \t]*$'
              r'|%%[ \t]*#(?:region[ \t]+[A-Za-z_][\w-]*'
              r'|endregion(?:[ \t]+[A-Za-z_][\w-]*)?)[ \t]*$))')

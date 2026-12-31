@@ -204,3 +204,27 @@ def test_how_markers_and_bodies_are_read(source, number, expected):
 ])
 def test_what_a_line_leaves_open(source, number, expected):
     assert line_kinds(source, number) == expected
+
+
+@pytest.mark.parametrize('source, number, expected', [
+    # The next term ends a description of several blocks.
+    (':: a\n: b\n\n  c\n:: y\n: d\n', 4, 'pp h'),
+    (':: a\n: b\n  - c\n:: y\n: ```\n  x\n', 3, 'pp h'),
+    (':: a\n: b\n  - c\n:: y\n: ```\n  x\n', 5, '  c'),
+    ('- :: a\n  : b\n\n    c\n  :: y\n', 4, '  pp h'),
+    # Glued colons leave the paragraph open.
+    ('x\n:::|\n{.a}\nc\n', 2, 'tttt'),
+    ('a `i\n:::>\ni` c\n', 1, 'cccc'),
+    # A lone marker is a paragraph, and the markers below it are its text.
+    ('- \n- a `x\n- b` y\n', 2, 'c cp t'),
+    ('> - \n> - a\n', 1, 'p t t'),
+    # No note opens in an attached block.
+    ('> d\n+\n[^n]: ```\n x\n', 3, ' t'),
+    ('- x\n+\n[^n]: # H\n', 2, 'ppppp t t'),
+    # A description goes on below a nested list.
+    (':: a\n: b\n  - c\n: ```\n  x\n  ```\n', 4, '  c'),
+    # A term without text starts no list.
+    ('> :: \n> : ```\n> x\n', 1, 'p t ttt'),
+])
+def test_what_goes_on_below_a_line(source, number, expected):
+    assert line_kinds(source, number) == expected

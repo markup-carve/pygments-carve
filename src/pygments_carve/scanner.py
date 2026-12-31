@@ -251,11 +251,14 @@ _CLOSING_PIPE = (r'(?:(?=' + _CLOSED_ROW + r')|(?!' + _PIPE_AFTER_TICK
                  + r'[^|`\n]*`[^|\n]*$))[^\n]*(?<!\\)(?:\\\\)*\|')
 _ROW_END = _CLOSING_PIPE + _ROW_TAIL
 
+#: A sigil right behind the colons makes them text.
+_COLONS = r':{3,}(?![|>\\:])'
+
 #: A line that ends an open paragraph. List markers, a caption and a lone `+`
 #: are not here: "list markers do not interrupt a paragraph", and the engine
 #: reads `para` then `- x` as one paragraph.
 _INTERRUPTER = (
-    r'(?:#{1,6}[ \t]|`{3,}|~{3,}|:{2,}|>(?=[ \t]|$)|\|(?=' + _ROW_END + r')|%%'
+    r'(?:#{1,6}[ \t]|`{3,}|~{3,}|::(?!:)|' + _COLONS + r'|>(?=[ \t]|$)|\|(?=' + _ROW_END + r')|%%'
     r'|\*\[[A-Za-z0-9]+\]: |\[[^\]\n]*\]:'
     r'|(?:' + _ATTRS_LINE + r')+[ \t]*$'
     r'|(?:\*[ \t]*){3,}$|(?:-[ \t]*){3,}$|(?:_[ \t]*){3,}$)'
@@ -749,6 +752,7 @@ class _PlusHosts:
                     del self.lists[n:]
                 host, depth, edge = marker, depth + 1, at + 2
             elif marker[0] in '[:':
+                self._leave_lists(column, depth)
                 host = None
             else:
                 self._leave_lists(column + 1, depth)
@@ -773,8 +777,6 @@ class _PlusHosts:
 
 
 _FENCE_OPENER = re.compile(r'(`{3,}(?=[^`]*$)|%{3,})')
-#: A sigil right behind the colons makes them text.
-_COLONS = r':{3,}(?![|>\\:])'
 _DIV_MARK = re.compile(r'(' + _COLONS + r')[ \t]*([^ \t\n:]?)')
 
 
@@ -839,6 +841,8 @@ def _siblings(style, line):
 _MARKED_LINE = r'^([ \t]*)((?:(?:>|::?|(?:[-*]|' + _ORDERED + r'|\.)(?:' + _ATTRS + r')?)(?: +|$))+)'
 #: An item that starts a list, which ends an attached paragraph (C2-B-015).
 _FIRST_ITEM = re.compile(r'(?:[-*]|\.|(?:0{0,8}1|[aAiI])[.)])(?:' + _ATTRS + r')? +[^ \t\n]')
+#: A marker with nothing behind it, which is text.
+_LONE_MARKER = re.compile(r'(?:[-*:.]|' + _ORDERED + r')[ \t]*$')
 _SIBLING = re.compile(r'([-*]|' + _ORDERED + r'|\.)(?:' + _ATTRS + r')? +[^ \t\n]')
 
 
@@ -1043,6 +1047,8 @@ def _line_states(text):
     verse = _LineBlock()
     #: How a line goes on with the paragraph or the definition above it.
     continued = memo['continued'] = {}
+    #: Where the text behind a label that opens no note starts.
+    flat_notes = memo['flat-notes'] = set()
     #: The newlines that a list marker makes the end of a paragraph.
     begins = memo['begins'] = []
     #: Where the text of each line of a line block starts, behind its quote marks.
@@ -1099,9 +1105,9 @@ def _line_states(text):
         if astray and label is not None:
             label = None
             del states[1][at]
-        place = found, indent, base
+        place, term_at = (found, indent, base), (termed, term)
         if label is not None and _SIBLING.match(text, body, stop) and not _loose(
-                text, body, place, owner, hosts, plus, label[0]):
+                text, body, place, owner, hosts, plus, label[0], term_at):
             # A nested list ends a heading or a term as it ends a paragraph.
             label = None
             del states[1][at]
@@ -1124,7 +1130,7 @@ def _line_states(text):
                 continued[at] = 'expansion'
         else:
             label, expands = None, False
-            columns = _content_columns(text, body, stop, at)
+            columns = () if _LONE_MARKER.match(text, body, stop) else _content_columns(text, body, stop, at)
             content = _past_markers(text, body, stop) if columns else body
             inner = _past_opened_quotes(text, content, stop) if columns else content
             opened = [column for column, marker in _marks(text[at:inner]) if marker == '>'] if inner > content else ()
@@ -1177,9 +1183,9 @@ def _line_states(text):
             elif value is None or found > value[0]:
                 host = value is None and _FIGURE_HOST.match(text, content, stop) is not None
                 value, described = (found, _owner_column(text, at, indent, found, base)[0]), None
-        loose = above is not None and (_loose(text, body, place, owner, hosts, plus, above[0]) if columns else (
+        loose = above is not None and (_loose(text, body, place, owner, hosts, plus, above[0], term_at) if columns else (
             # A term, too, is text of the paragraph.
-            value is not None and absorbed and text.startswith('::', body)))
+            value is not None and absorbed and (found, indent) != term_at and text.startswith('::', body)))
         if above is not None and (astray or loose or found > above[0]):
             # A marker below an open paragraph outside of a list is text of it
             # (C2-B-015), and so is a further quote mark (C2-B-024).
@@ -1192,7 +1198,7 @@ def _line_states(text):
         if columns and above is not None:
             begins.append(at - 1)
         opens = content < stop and (above is None or value is None or columns)
-        starts_term = opens and text.startswith('::', content) and titled
+        starts_term = opens and text.startswith('::', content) and titled and text[content + 2:stop].strip()
         if opens and above is None and not starts_term and (indent < term or (indent == term and text[body] != ':')):
             term, termed = -1, -1
         written = marks = _marks(text[at:inner])
@@ -1200,8 +1206,9 @@ def _line_states(text):
             marks = _held_marks(marks, termed, inner == stop)
         # A note opens only at column 0 outside of every container (C2-B-081).
         for n, (column, marker) in enumerate(marks):
-            if marker[0] == '[' and (n or column or hosts.at_div()):
+            if marker[0] == '[' and (n or column or plus.region or hosts.at_div()):
                 marks = marks[:n]
+                flat_notes.add(content)
                 break
         if marks != written:
             # Behind a marker that is text no block opens.
@@ -1224,11 +1231,14 @@ def _line_states(text):
     return states
 
 
-def _loose(text, at, place, owner, hosts, plus, depth):
+def _loose(text, at, place, owner, hosts, plus, depth, term):
     """Whether the marker at ``at`` is text of the paragraph or the label open in
     ``depth`` quotes above it (C2-B-015). ``place`` is the line's quotes, indent
-    and content edge; ``owner`` tells the note and the description above."""
+    and content edge; ``owner`` tells the note and the description above,
+    and ``term`` the quotes and the column of the open description list."""
     found, indent, base = place
+    if text[at] == ':' and (found, indent) == term:
+        return False
     if text[at] in '[:':
         return owner[text[at] == ':'] in (False, None)
     if (found, indent) == owner[1] or plus.nests(text, at, found, indent - base):
@@ -4059,6 +4069,7 @@ class _BaseCarveLexer(RegexLexer, metaclass=_ScanMeta):
 
         # A footnote's first line can open a heading, a div, a list or a quote.
         'notestart': [
+            (_Marked('flat-notes', r'([ \t]*)(?=' + _HEADING_MARK + r' |:{3,})'), Text, '#pop'),
             (r'(?=' + _HEADING_MARK + r' |:{3,})([^\n]*)', using(this, state='nested'), '#pop'),
             (r'', _silent, '#pop'),
         ],
