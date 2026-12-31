@@ -240,6 +240,16 @@ block.insert(next(n for n, rule in enumerate(block) if rule[1:] == caption[1:]),
     old._Marked('captions', r'^(([ \t]*))(\^)([ \t]+)' + CONTINUED),
     bygroups(Text, None, Punctuation.Caption, Text, using(this, state='captionlines'))))
 
+# Below an open paragraph a heading line is text (C2-B-024): it takes the color
+# of the quote it is in, and it ends no description list.
+LAZY_HEADING = r'(?:#{1,6}|={1,6}) [^ \t\n]'
+lazy_heading = (old._LazyHeading(r'^([ \t]*)(?=' + LAZY_HEADING + r')'), Text, 'lazyline')
+rules['lazyline'] = [(r'(?=\n)|\Z', Text, '#pop'), *rules['inline']]
+block[2:2] = [lazy_heading, (
+    old._LazyHeading(r'^([ \t]*(?:> [ \t]*)*)(>)(?= [ \t]*' + LAZY_HEADING + r')'),
+    bygroups(using(this, state='markerrun'), Punctuation), 'quoteline')]
+rules['deflist'].insert(0, lazy_heading)
+
 # Extension names never end in `-` or `_`, and a colon directly behind another
 # colon starts no inline extension unless the first one is escaped (C2-I-094,
 # C2-I-129).
