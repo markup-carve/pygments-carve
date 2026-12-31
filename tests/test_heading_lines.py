@@ -178,3 +178,17 @@ def test_a_heading_below_a_captioned_block_of_a_quote(marker, further, block):
 ])
 def test_the_items_of_a_quoted_list(source, count):
     assert [value for token, value in lex(source) if token is Punctuation].count('-') == count
+
+
+@pytest.mark.parametrize('above', [
+    '= a\n  ---\n', ':: a\n  ---\n', '> = a\n>   ___\n', '- = a\n    ---\n', '| a |\n^ c\n  ---\n', '= a\n  ---\n  c\n',
+])
+def test_a_label_goes_on_with_a_run_of_hyphens(above):
+    assert headings(f'{above}= H\n')[-1:] == ['H']
+
+
+@pytest.mark.parametrize('source', [
+    '> - a\n>\n>   ::: note\n>   text\n>   - b\n>   :::\n', '> 1. a\n>\n>    ::: note\n>    b\n>    1. c\n>    :::\n',
+])
+def test_a_marker_below_text_of_a_div_in_a_quoted_item_is_text(source):
+    assert [value for token, value in lex(source) if value in ('-', '1.') and token is not Generic.Emph][1:] == []

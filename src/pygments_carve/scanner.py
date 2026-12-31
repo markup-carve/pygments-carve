@@ -555,7 +555,7 @@ class _PlusHosts:
         self.marks = set()
         self.ends = set()
         self.host = self.region = self.inner = None
-        #: ``(depth, column, style)`` of the open lists, outermost first.
+        #: ``(depth, column, style, divs)`` of the open lists, outermost first.
         self.lists = []
         #: The same of the block that a `+` attached.
         self.attached = []
@@ -674,10 +674,11 @@ class _PlusHosts:
         return self.lists[n - 1][1] if n and self.lists[n - 1][0] == depth else -1
 
     def lists_in(self, depth):
-        """Whether a list is open in the quote at that depth."""
+        """Whether a list is open in the quote at that depth. One around the
+        innermost div does not count (C2-B-235)."""
         lists = self.attached if self.region else self.lists
-        n = bisect.bisect_left(lists, (depth,)) if depth else len(lists)
-        return n < len(lists) and lists[n][0] == depth
+        n = bisect.bisect_left(lists, (depth + 1,)) if depth else 0
+        return n > 0 and lists[n - 1][0] == depth and lists[n - 1][3] >= self.divs
 
     def _leave_lists(self, column, depth):
         """Close the lists that a line with content at ``column`` is not in."""
@@ -705,7 +706,7 @@ class _PlusHosts:
                 same = self.lists[-1] if goes_on else None
                 host = same[2] if same and same[2] in styles else styles[0]
                 self._leave_lists(column, depth)
-                self.lists.append((depth, column, host))
+                self.lists.append((depth, column, host, same[3] if same else self.divs))
         return host
 
     def _marker_attaches(self, prefix, stop):
@@ -1098,7 +1099,8 @@ def _continues(text, line, stop, depth, label):
         return False
     body = _quote_marker(text, line, stop, label[0])
     return not text.startswith('%%', body) and (
-        _ATTRS_ALONE.match(text, body, stop) is not None or _OWN_BLOCK.match(text, body, stop) is None)
+        _ATTRS_ALONE.match(text, body, stop) is not None or _DASHES.match(text, body, stop) is not None
+        or _OWN_BLOCK.match(text, body, stop) is None)
 
 
 def _open_paragraph(text, line):
