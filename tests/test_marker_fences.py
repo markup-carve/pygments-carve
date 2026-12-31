@@ -228,3 +228,22 @@ def test_what_a_line_leaves_open(source, number, expected):
 ])
 def test_what_goes_on_below_a_line(source, number, expected):
     assert line_kinds(source, number) == expected
+
+
+@pytest.mark.parametrize('source, number, expected', [
+    # A block below a term without a description ends the list.
+    (':: t\n\n  a\n: ```\n  x\n  ```\n', 4, '  t'),
+    (':: t\n\n  a\n:: u\n: b\n', 3, 'tt t'),
+    ('  :: t\n  :\n  :: u\n', 2, '  tt t'),
+    (':: t\n\n  a `x\n: b` y\n', 3, 'c cp t'),
+    (':: t\n\n  :: u\n: ```\n  x\n', 4, '  t'),
+    # A comment and a blank line do not.
+    (':: t\n%% c\n\n: ```\n  x\n', 4, '  c'),
+    (':: t\n\n: b\n', 2, 'p t'),
+    # The outer list goes on below a nested one.
+    (':: t\n: a\n\n  :: u\n  : b\n\n    c\n:: v\n: d\n', 7, 'pp h'),
+    (':: t\n: a\n\n  :: u\n  : b\n\n    c\n:: v\n: d\n', 8, 'p t'),
+    (':: t\n: - x\n\n    :: u\n    : b\n\n      c\n:: v\n: d\n', 7, 'pp h'),
+])
+def test_where_a_description_list_ends(source, number, expected):
+    assert line_kinds(source, number) == expected

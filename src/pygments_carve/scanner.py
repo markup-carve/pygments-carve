@@ -965,6 +965,37 @@ class _CaptionHosts:
                 self.owner = self.note
 
 
+class _Terms:
+    """The open description lists, each as the quotes and the column of its terms."""
+
+    _none = -1, -1
+
+    def __init__(self):
+        self.open, self.outer = self._none, []
+        #: Whether the last term has no description yet.
+        self.bare = False
+
+    def enter(self, at, colon):
+        """Go back to the outer list whose terms stand where the line does."""
+        while self.outer and at < self.outer[-1]:
+            self.outer.pop()
+        if self.outer and at == self.outer[-1]:
+            outer = self.outer.pop()
+            if colon:
+                self.open = outer
+
+    def start(self, at):
+        if self._none < self.open < at and not self.bare:
+            self.outer.append(self.open)
+        self.open, self.bare = at, True
+
+    def read(self, indent, colon):
+        """Take in a block that starts no term: one left of the terms ends their
+        list, and so does any below a term without a description."""
+        if indent < self.open[1] or (not colon and (self.bare or indent == self.open[1])):
+            self.open = self._none
+
+
 class _LineBlock:
     """The container of the open line block: its quotes and the least indent of
     a line in it. A lazy line goes on with an open stanza, but a heading, a
@@ -1054,9 +1085,8 @@ def _line_states(text):
     #: Where the text of each line of a line block starts, behind its quote marks.
     verses = memo['verses'] = {}
     tail, expands, note = None, False, False
-    #: The column of the terms of the open description list, and their quotes. The
-    #: same, as ``(depth, column)``, is `described` of the mark of a description.
-    term, termed = -1, -1
+    #: `described` is the mark of the open description, as ``(depth, column)``.
+    terms = _Terms()
     while at < size:
         if at < plus.body_end:
             value = label = described = None
@@ -1105,9 +1135,11 @@ def _line_states(text):
         if astray and label is not None:
             label = None
             del states[1][at]
-        place, term_at = (found, indent, base), (termed, term)
+        if terms.outer and body < stop and (value is None or text[body] == ':'):
+            terms.enter((found, indent), text[body] == ':')
+        place = found, indent, base
         if label is not None and _SIBLING.match(text, body, stop) and not _loose(
-                text, body, place, owner, hosts, plus, label[0], term_at):
+                text, body, place, owner, hosts, plus, label[0], terms.open):
             # A nested list ends a heading or a term as it ends a paragraph.
             label = None
             del states[1][at]
@@ -1183,9 +1215,9 @@ def _line_states(text):
             elif value is None or found > value[0]:
                 host = value is None and _FIGURE_HOST.match(text, content, stop) is not None
                 value, described = (found, _owner_column(text, at, indent, found, base)[0]), None
-        loose = above is not None and (_loose(text, body, place, owner, hosts, plus, above[0], term_at) if columns else (
+        loose = above is not None and (_loose(text, body, place, owner, hosts, plus, above[0], terms.open) if columns else (
             # A term, too, is text of the paragraph.
-            value is not None and absorbed and (found, indent) != term_at and text.startswith('::', body)))
+            value is not None and absorbed and (found, indent) != terms.open and text.startswith('::', body)))
         if above is not None and (astray or loose or found > above[0]):
             # A marker below an open paragraph outside of a list is text of it
             # (C2-B-015), and so is a further quote mark (C2-B-024).
@@ -1199,11 +1231,11 @@ def _line_states(text):
             begins.append(at - 1)
         opens = content < stop and (above is None or value is None or columns)
         starts_term = opens and text.startswith('::', content) and titled and text[content + 2:stop].strip()
-        if opens and above is None and not starts_term and (indent < term or (indent == term and text[body] != ':')):
-            term, termed = -1, -1
+        if opens and above is None and not starts_term and not _LINE_COMMENT.match(text, body):
+            terms.read(indent, text[body] == ':' and not _LONE_MARKER.match(text, body, stop))
         written = marks = _marks(text[at:inner])
         if columns:
-            marks = _held_marks(marks, termed, inner == stop)
+            marks = _held_marks(marks, terms.open[0], inner == stop)
         # A note opens only at column 0 outside of every container (C2-B-081).
         for n, (column, marker) in enumerate(marks):
             if marker[0] == '[' and (n or column or plus.region or hosts.at_div()):
@@ -1214,7 +1246,9 @@ def _line_states(text):
             # Behind a marker that is text no block opens.
             inner, described = stop, None
         elif starts_term:
-            term, termed = _column(text, at, content), found + quotes
+            terms.start((found + quotes, _column(text, at, content)))
+        if any(marker == ':' for _, marker in marks):
+            terms.bare = False
         hosts.read(text, (content, inner), stop, (found + quotes, indent, base, edge), columns, marks, above, value)
         hosts.block = hosts.block and not captioned
         if (outside and (above is None or value is None or columns)) or len(hosts.divs) < verse.divs:
