@@ -2015,30 +2015,30 @@ class _CommentFenceScan(_ScanMatcher):
         closer = _comment_closer(depth, len(opened.group(5)))
         at = opened.end()
         if not opened.group(7):
-            return self._held(text, line, at)
+            return _hold_comment(text, line, at)
         while at < len(text):
             stop = text.find('\n', at)
             stop = len(text) if stop == -1 else stop
             if closer.match(text, at, stop):
-                return self._held(text, line, stop)
+                return _hold_comment(text, line, stop)
             found, width, _, indent = _line_prefix(text, at, stop)
             if not text.startswith('%%', at + width):
                 if found < depth or (at + width < stop and indent < column):
-                    return self._held(text, line, at)
+                    return _hold_comment(text, line, at)
             at = stop + 1
-        return self._held(text, line, len(text))
+        return _hold_comment(text, line, len(text))
 
-    @staticmethod
-    def _held(text, line, end):
-        """Record the span, in document order, for `_lazy`."""
-        begins, ends = _indexes(text).setdefault('comment-fences', ([], []))
-        i = bisect.bisect_left(begins, line)
-        if i < len(begins) and begins[i] == line:
-            ends[i] = end
-        else:
-            begins.insert(i, line)
-            ends.insert(i, end)
-        return end
+
+def _hold_comment(text, line, end):
+    """Record the span, in document order, for `_lazy`."""
+    begins, ends = _indexes(text).setdefault('comment-fences', ([], []))
+    i = bisect.bisect_left(begins, line)
+    if i < len(begins) and begins[i] == line:
+        ends[i] = end
+    else:
+        begins.insert(i, line)
+        ends.insert(i, end)
+    return end
 
 
 #: The note at the end of a line's markers.
@@ -2071,16 +2071,16 @@ def _comment_end(text, line, content, at, width, own_line):
     while at < len(text):
         stop = _line_end(text, at)
         if closer.match(text, at, stop):
-            return stop
+            return _hold_comment(text, line, stop)
         if left and _PLUS_ATTACHES.match(text, at) and text[text.rfind('\n', 0, at - 1) + 1:at].strip():
             # The `+` ends a body that opens left of the item's content (C2-B-256).
-            return at
+            return _hold_comment(text, line, at)
         found, blank, _, indent = _line_prefix(text, at, stop)
         if not text.startswith('%%', at + blank) and (
                 found < depth or (at + blank < stop and indent < column)):
-            return at
+            return _hold_comment(text, line, at)
         at = stop + 1
-    return len(text)
+    return _hold_comment(text, line, len(text))
 
 
 @lru_cache(maxsize=256)

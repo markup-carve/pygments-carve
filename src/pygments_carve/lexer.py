@@ -15,9 +15,8 @@ class CommentFenceScan2(old._CommentFenceScan):
     """End only on a full closer line of at least the opener's width."""
 
     def end(self, text, opened):
-        end = old._comment_end(text, opened.start(2), opened.start(5), opened.end(),
-                               len(opened.group(5)), self.scan.own_line)
-        return end if end is None else self._held(text, opened.start(2), end)
+        return old._comment_end(text, opened.start(2), opened.start(5), opened.end(),
+                                len(opened.group(5)), self.scan.own_line)
 
 
 class CommentFence2(old._CommentFence):

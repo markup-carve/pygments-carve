@@ -266,6 +266,9 @@ def test_where_a_description_list_ends(source, number, expected):
     ('- a\n\n  %%%\n  - ```\n%%%\n- ```\n  x\n', 6, '  c'),
     # A line outside of the item ends an open comment.
     ('- %%%\n  - ```\nb\n\n- ```\n  x\n', 5, '  c'),
+    # The line below the comment is no text of it, so the next comment is outside of the item.
+    ('- - %%%\nx\n    %%%\na\n- ```\n', 3, 'p'),
+    ('- - # H\n1. %%%\nx\n  %%%\n\n1. > a\n', 5, 'pp p p'),
     # A quote mark at the item's column ends the item and its line block.
     ('> - > ::: |\n> > # H\n', 1, 'p p p h'),
     ('> - > ::: |\n>   > # H\n', 1, 'p   p t t'),
