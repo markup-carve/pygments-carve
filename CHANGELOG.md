@@ -20,6 +20,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `=` headings inside lists and quotes are colored, and `A. Smith` is plain text (#203).
 - An unclosed backtick, a doubled closing mark and `50%%` no longer change the color of the text behind them, and link destinations may hold balanced parentheses (#204).
 - List markers follow the style of their list, and the first marker of a footnote is colored (#211).
+- The source distribution ships its test helpers, so `pytest` runs in an unpacked sdist (#215).
 
 ### Improvements
 
