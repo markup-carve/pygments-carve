@@ -171,3 +171,36 @@ def test_what_ends_a_block_around_a_line(source, number, expected):
 ])
 def test_how_markers_and_bodies_are_read(source, number, expected):
     assert line_kinds(source, number) == expected
+
+
+@pytest.mark.parametrize('source, number, expected', [
+    # A region marker in a quote leaves the quote open to a caption.
+    ('> a\n> %% #endregion\n^ cap\n', 2, 'p ppp'),
+    # An attached quote runs over its comments to the next item.
+    ('- a\n+\n> %% #region r\n> b\n- c\n- d\n', 4, 'p t'),
+    # A term below the text of an item is text and opens no code.
+    ('- a\n:: t\n: ```\n  x\n  ```\n\n# H\n', 1, 'tt t'),
+    ('- a\n:: t\n: ```\n  x\n  ```\n\n# H\n', 6, 'p h'),
+    # A nested list ends a heading as it ends a paragraph.
+    ('- # T\n    - ```\n      x\n      ```\n', 2, '      c'),
+    # Backticks above an item do not pair with its fence.
+    ('- > q\n> ```\n- ```\n  x\n  ```\n', 3, '  c'),
+    ('- a `x\n- b` y\n', 1, 'p tt t'),
+    # A label behind a list marker holds no note.
+    ('- [^1]: a\n  1. b\n  2. c\n', 1, '  pp t'),
+    ('- [^1]: a\n  1. b\n  2. c\n', 2, '  pp t'),
+    # A note below the item of a div opens; one in a div does not.
+    ('- :::\n[^n]: a\n  - b\n', 2, '  p t'),
+    ('> :::\n[^n]: a\n  - b\n', 2, '  p t'),
+    (':::\n[^n]: a\n  - b\n', 2, '  t t'),
+    # A div below a comment is in its item.
+    ('- %% a\n  ::: tip\n  b\n- c\n', 3, 'p t'),
+    # A sigil needs a space behind the colons.
+    (':::|\na %% b\n\n= H\n', 3, 'p h'),
+    (':::|\na\n', 0, 'tttt'),
+    # The lexer colors a backslash at a line end as an escape.
+    (':::\\\na\n', 0, 'tttp'),
+    (':::>\na\n', 0, 'tttt'),
+])
+def test_what_a_line_leaves_open(source, number, expected):
+    assert line_kinds(source, number) == expected

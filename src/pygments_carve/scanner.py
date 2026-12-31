@@ -392,6 +392,9 @@ def _paragraph_breaks(text):
                     # A definition ends the footnote above it (`_absorbed`).
                     _NOTE_DEFINITION.match(text, at + 1) and not _absorbed(text, at + 1)):
                 breaks.append(at)
+        if '\n' in text:
+            _line_states(text)
+            breaks = found['paragraph-breaks'] = sorted({*breaks, *found['begins']})
     return breaks
 
 
@@ -565,7 +568,7 @@ class _PlusHosts:
         self.divs = self.host_divs = 0
         self.outer = []
         self.seen = self.pending = False
-        self.after_plus = self.above = False
+        self.after_plus = self.above = self.quoted = False
         self.body_end = 0
 
     def attaches(self, at, stop, paragraph):
@@ -603,6 +606,8 @@ class _PlusHosts:
             if self.inner:
                 return self.inner not in styles
             return paragraph is None or _FIRST_ITEM.match(line) is not None
+        if line[0] == '>' and self.quoted:
+            return False
         return paragraph is None and not self.pending and line[0] not in ' \t+|^' and not line.startswith('%%')
 
     def _attach(self, host, at):
@@ -617,6 +622,7 @@ class _PlusHosts:
         line (C2-B-244)."""
         text = self.text
         prefix = text[at:content]
+        self.quoted = depth > 0
         while self.outer and self.outer[-1][2][2] > depth and (paragraph is None or before is None):
             self.outer.pop()
             self.divs = len(self.outer)
@@ -767,7 +773,9 @@ class _PlusHosts:
 
 
 _FENCE_OPENER = re.compile(r'(`{3,}(?=[^`]*$)|%{3,})')
-_DIV_MARK = re.compile(r'(:{3,})[ \t]*([^ \t\n:]?)')
+#: A sigil right behind the colons makes them text.
+_COLONS = r':{3,}(?![|>\\:])'
+_DIV_MARK = re.compile(r'(' + _COLONS + r')[ \t]*([^ \t\n:]?)')
 
 
 def _open_div(colons, divs, state):
@@ -828,7 +836,7 @@ def _siblings(style, line):
 
 
 #: The markers at the start of a line.
-_MARKED_LINE = r'^([ \t]*)((?:(?:>|(?:[-*]|' + _ORDERED + r'|\.)(?:' + _ATTRS + r')?)(?: +|$))+)'
+_MARKED_LINE = r'^([ \t]*)((?:(?:>|::?|(?:[-*]|' + _ORDERED + r'|\.)(?:' + _ATTRS + r')?)(?: +|$))+)'
 #: An item that starts a list, which ends an attached paragraph (C2-B-015).
 _FIRST_ITEM = re.compile(r'(?:[-*]|\.|(?:0{0,8}1|[aAiI])[.)])(?:' + _ATTRS + r')? +[^ \t\n]')
 _SIBLING = re.compile(r'([-*]|' + _ORDERED + r'|\.)(?:' + _ATTRS + r')? +[^ \t\n]')
@@ -879,6 +887,10 @@ class _CaptionHosts:
         list in it."""
         return self.note == indent and (not self.items or self.items[-1] < indent)
 
+    def at_div(self):
+        """Whether an open div holds an unquoted line at column 0."""
+        return bool(self.divs) and self.divs[0][2][2:] == (0, None, 0)
+
     def clear(self):
         self.block = self.quote = False
 
@@ -886,6 +898,8 @@ class _CaptionHosts:
         content, inner = content
         depth, indent, base, edge = prefix
         if _LINE_COMMENT.match(text, content):
+            if columns:
+                self._own(text, content, stop, indent, marks)
             return
         if paragraph is not None:
             depth = max(depth, paragraph[0])
@@ -914,7 +928,7 @@ class _CaptionHosts:
         elif colons:
             closed, self.in_figure = self.divs[closes][2][:2]
             del self.divs[closes:]
-        self.quote = self.depth > 0 and _REGION_LINE.match(text, inner, stop) is None
+        self.quote = self.depth > 0
         self.block = (closed in ('figure', '>') or _CAPTION_BLOCK.match(text, inner, stop) is not None
                       or inner in _tables(text)[1] or (paragraph is None and text[inner:inner + 1] == '|'))
 
@@ -1029,6 +1043,8 @@ def _line_states(text):
     verse = _LineBlock()
     #: How a line goes on with the paragraph or the definition above it.
     continued = memo['continued'] = {}
+    #: The newlines that a list marker makes the end of a paragraph.
+    begins = memo['begins'] = []
     #: Where the text of each line of a line block starts, behind its quote marks.
     verses = memo['verses'] = {}
     tail, expands, note = None, False, False
@@ -1083,6 +1099,13 @@ def _line_states(text):
         if astray and label is not None:
             label = None
             del states[1][at]
+        place = found, indent, base
+        if label is not None and _SIBLING.match(text, body, stop) and not _loose(
+                text, body, place, owner, hosts, plus, label[0]):
+            # A nested list ends a heading or a term as it ends a paragraph.
+            label = None
+            del states[1][at]
+        absorbed = False
         if text[body:stop].strip() == '':
             value = label = None
             fresh = True
@@ -1154,15 +1177,9 @@ def _line_states(text):
             elif value is None or found > value[0]:
                 host = value is None and _FIGURE_HOST.match(text, content, stop) is not None
                 value, described = (found, _owner_column(text, at, indent, found, base)[0]), None
-        if above is None or not columns:
-            loose = False
-        elif text[body] in '[:':
-            loose = owner[text[body] == ':'] in (False, None)
-        else:
-            loose = ((found, indent) == owner[1] or plus.nests(text, body, found, indent - base)
-                     or (not found and hosts.at_note(indent))
-                     or not ((not found and hosts.lists(indent)) or plus.lists_in(found, indent - base)
-                             or (found >= above[0] and plus.in_item())))
+        loose = above is not None and (_loose(text, body, place, owner, hosts, plus, above[0]) if columns else (
+            # A term, too, is text of the paragraph.
+            value is not None and absorbed and text.startswith('::', body)))
         if above is not None and (astray or loose or found > above[0]):
             # A marker below an open paragraph outside of a list is text of it
             # (C2-B-015), and so is a further quote mark (C2-B-024).
@@ -1172,19 +1189,24 @@ def _line_states(text):
                 hosts.clear()
             at = stop + 1
             continue
+        if columns and above is not None:
+            begins.append(at - 1)
         opens = content < stop and (above is None or value is None or columns)
-        begins = opens and text.startswith('::', content) and titled
-        if opens and above is None and not begins and (indent < term or (indent == term and text[body] != ':')):
+        starts_term = opens and text.startswith('::', content) and titled
+        if opens and above is None and not starts_term and (indent < term or (indent == term and text[body] != ':')):
             term, termed = -1, -1
         written = marks = _marks(text[at:inner])
         if columns:
             marks = _held_marks(marks, termed, inner == stop)
         # A note opens only at column 0 outside of every container (C2-B-081).
-        if marks != written or any(marker[0] == '[' and (n or column or hosts.divs)
-                                   for n, (column, marker) in enumerate(marks)):
+        for n, (column, marker) in enumerate(marks):
+            if marker[0] == '[' and (n or column or hosts.at_div()):
+                marks = marks[:n]
+                break
+        if marks != written:
             # Behind a marker that is text no block opens.
             inner, described = stop, None
-        elif begins:
+        elif starts_term:
             term, termed = _column(text, at, content), found + quotes
         hosts.read(text, (content, inner), stop, (found + quotes, indent, base, edge), columns, marks, above, value)
         hosts.block = hosts.block and not captioned
@@ -1200,6 +1222,21 @@ def _line_states(text):
             verse.open(found + quotes, column, len(hosts.divs), hosts.owner)
         at = stop + 1
     return states
+
+
+def _loose(text, at, place, owner, hosts, plus, depth):
+    """Whether the marker at ``at`` is text of the paragraph or the label open in
+    ``depth`` quotes above it (C2-B-015). ``place`` is the line's quotes, indent
+    and content edge; ``owner`` tells the note and the description above."""
+    found, indent, base = place
+    if text[at] in '[:':
+        return owner[text[at] == ':'] in (False, None)
+    if (found, indent) == owner[1] or plus.nests(text, at, found, indent - base):
+        return True
+    if not found and hosts.at_note(indent):
+        return True
+    return not ((not found and hosts.lists(indent)) or plus.lists_in(found, indent - base)
+                or (found >= depth and plus.in_item()))
 
 
 def _continues(text, line, stop, depth, label):
@@ -1775,8 +1812,8 @@ def _content_columns(text, at, stop, line):
 
 
 _REST = re.compile(r'[^\n]*')
-_VERSE_START = re.compile(r':{3,}[ \t]*\|')
-_COLON_LINE = re.compile(r':{3,}[ \t]*(\|)?')
+_VERSE_START = re.compile(r':{3,}[ \t]+\|')
+_COLON_LINE = re.compile(_COLONS + r'[ \t]*(\|)?')
 
 
 def _owner_column(text, line, column, depth, base):
@@ -3364,7 +3401,7 @@ def _titled(text, line, content, stop):
 _ITEM_START = re.compile(r'(?:[-*.]|' + _ORDERED + r')[ \t]|\[\^[^\]\n]+\]: ')
 #: A line that is a block of its own, or a fence line: a break, a div fence, an
 #: attribute line, a table row, or a code or comment fence.
-_OWN_BLOCK = re.compile(r'(?:(?:\*[ \t]*){3,}|(?:-[ \t]*){3,}|(?:_[ \t]*){3,})$|:{3,}|\|(?=' + _ROW_END + r')'
+_OWN_BLOCK = re.compile(r'(?:(?:\*[ \t]*){3,}|(?:-[ \t]*){3,}|(?:_[ \t]*){3,})$|' + _COLONS + r'|\|(?=' + _ROW_END + r')'
                         r'|`{3,}|~{3,}|%{3,}|(?:' + _ATTRS_LINE + r')+[ \t]*$')
 
 
@@ -3746,8 +3783,8 @@ class _BaseCarveLexer(RegexLexer, metaclass=_ScanMeta):
             # Container divs. A reserved kind word (note, tip, figure, ...) names
             # a known container; `:::` followed by a sigil is a layout form: `|`
             # a line block, `>` a quote, `\` hard breaks.
-            (r'^(' + _MARGIN + r')(:{3,})([ \t]*)([|>\\])', bygroups(Text, Punctuation, Text, Operator)),
-            (r'^(' + _MARGIN + r')(:{3,})([ \t]*)([a-zA-Z][\w-]*)?([^\n]*)',
+            (r'^(' + _MARGIN + r')(:{3,})([ \t]+)([|>\\])', bygroups(Text, Punctuation, Text, Operator)),
+            (r'^(' + _MARGIN + r')(' + _COLONS + r')([ \t]*)([a-zA-Z][\w-]*)?([^\n]*)',
              bygroups(Text, Punctuation, Text, Keyword.Namespace,
                       using(this, state='infostring'))),
 

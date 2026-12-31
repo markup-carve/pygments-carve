@@ -111,7 +111,7 @@ for index in (5, 6):
 
 # Quote and line-block fence labels use a quoted title in 0.2.
 block.insert(block.index(old._BaseCarveLexer.tokens['block'][8]),
-             (r'^(' + old._MARGIN + r')(:{3,})([ \t]*)([|>\\])( +)("[^"\n]*")',
+             (r'^(' + old._MARGIN + r')(:{3,})([ \t]+)([|>\\])( +)("[^"\n]*")',
               bygroups(Text, Punctuation, Text, old.Operator, Text, String.Double)))
 
 heading = old._BaseCarveLexer.tokens['block'][11]
