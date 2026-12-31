@@ -340,6 +340,9 @@ def _plain_run(extra=''):
 #: once; the bound only has to outlast that nesting.
 _INDEXES = []
 _INDEX_SLOTS = 16
+#: The document being lexed. Its index stays: markers nested deeper than there
+#: are slots would drop it on each line.
+_DOCUMENT = ['']
 
 
 def _indexes(text):
@@ -350,7 +353,8 @@ def _indexes(text):
             return found
     found = {}
     _INDEXES.insert(0, (text, found))
-    del _INDEXES[_INDEX_SLOTS:]
+    if len(_INDEXES) > _INDEX_SLOTS:
+        del _INDEXES[-2 if _INDEXES[-1][0] is _DOCUMENT[0] else -1]
     return found
 
 
@@ -510,9 +514,11 @@ def _past_opened_quotes(text, at, stop):
 #: A line that is text while a paragraph is open above it, and a block of its
 #: own otherwise: a heading, a term, a definition, an attribute line, a comment.
 _ABSORBED = re.compile(
-    _HEADING_MARK + r'[ \t]+[^ \t\n]|:: |\*?\[[^\]\n]+\]: |[-_]{3,}[ \t]*$|\{\$[^}\n]*\}[^\n]*?: '
+    _HEADING_MARK + r'[ \t]+[^ \t\n]|:: |\*?\[[^\]\n]+\]: |\{\$[^}\n]*\}[^\n]*?: '
     r'|%%(?!%|[ \t]*#(?:region|endregion)\b)|::[a-zA-Z](?:[\w-]*[a-zA-Z0-9])?\[[^\n]*\](?:' + _ATTRS + r')?[ \t]*$'
     r'|(?:' + _ATTRS + '|' + _INCLUDE + r')[ \t]*$')
+#: A break in 0.1, and text in 0.2 (C2-B-160).
+_DASHES = re.compile(r'(?:-{3,}|_{3,})[ \t]*$')
 #: What defines something only outside of every container, and is text in one (C2-B-081).
 _ROOT_ONLY = re.compile(r'\*?\[[^\]\n]+\]: |\{\$')
 _ATTRS_ALONE = re.compile(r'(?:' + _ATTRS_LINE + r')+[ \t]*$')
@@ -551,6 +557,8 @@ class _PlusHosts:
         self.host = self.region = self.inner = None
         #: ``(depth, column, style)`` of the open lists, outermost first.
         self.lists = []
+        #: The same of the block that a `+` attached.
+        self.attached = []
         self.blanks = 0
         self.divs = self.host_divs = 0
         self.outer = []
@@ -597,6 +605,7 @@ class _PlusHosts:
 
     def _attach(self, host, at):
         self.region, self.inner, self.host_divs = host, None, self.divs
+        self.attached = []
         self.marks.add(at)
         self.after_plus, self.seen, self.pending = True, False, False
 
@@ -630,6 +639,14 @@ class _PlusHosts:
         if self.region and self.divs == self.host_divs and not skipped and marks and marks[0][0] == 0:
             styles = _styles(marks[0][1]) if columns and marks[0][1][0] not in '>[:' else (None,)
             self.inner = self.inner if self.inner in styles else styles[0]
+        if self.region:
+            # The lists of the attached block are read apart from those around it.
+            around, self.lists = self.lists, self.attached
+            if columns:
+                self._innermost(marks)
+            elif content < stop and (paragraph is None or before is None):
+                self._leave_lists(_column(text, at, content), depth)
+            self.lists = around
         blank = content == stop and not columns
         if blank:
             # The quotes that the blank line is not in end there.
@@ -658,8 +675,9 @@ class _PlusHosts:
 
     def lists_in(self, depth):
         """Whether a list is open in the quote at that depth."""
-        n = bisect.bisect_left(self.lists, (depth,)) if depth else len(self.lists)
-        return n < len(self.lists) and self.lists[n][0] == depth
+        lists = self.attached if self.region else self.lists
+        n = bisect.bisect_left(lists, (depth,)) if depth else len(lists)
+        return n < len(lists) and lists[n][0] == depth
 
     def _leave_lists(self, column, depth):
         """Close the lists that a line with content at ``column`` is not in."""
@@ -787,10 +805,10 @@ class _CaptionHosts:
         self.divs = []
         self.in_figure = False
 
-    def takes(self, depth, indent):
+    def takes(self, depth, indent, base):
         if depth < self.depth:
             return self.quote and indent > self.owner
-        return self.block and depth == self.depth and indent > self.marker
+        return self.block and depth == self.depth and indent - base > self.marker
 
     def lists(self, indent):
         """Whether a list marker there ends an open paragraph (C2-B-015)."""
@@ -801,20 +819,21 @@ class _CaptionHosts:
 
     def read(self, text, content, stop, prefix, columns, marks, above, paragraph):
         content, inner = content
-        depth, indent, quotes = prefix
+        depth, indent, base, edge = prefix
         if _LINE_COMMENT.match(text, content):
             return
-        depth += quotes
         if paragraph is not None:
             depth = max(depth, paragraph[0])
         if columns or above is None or paragraph is None:
             self._own(text, content, stop, indent, marks)
         if columns:
             self.depth = depth
-            self.marker = marks[-1][0] if marks and (quotes or marks[-1][1][0] not in '>[:') else indent
+            # From the content edge of the innermost quote, which any indent is in.
+            self.marker = -1 if marks and marks[-1][1] == '>' else (
+                marks[-1][0] - edge if marks and (edge > base or marks[-1][1][0] not in '[:') else indent - base)
         elif above is not None and paragraph is not None:
             self.depth = depth
-        elif depth != self.depth or indent <= self.marker:
+        elif depth != self.depth or indent - base <= self.marker:
             self.depth, self.marker = depth, -1
         colons = _DIV_MARK.match(text, inner, stop)
         closed = None
@@ -956,7 +975,9 @@ def _line_states(text):
                 at = stop + 1
                 continue
         content, columns, captioned = body, (), False
-        inner, quotes, outside = body, 0, False
+        inner, quotes, edge, outside = body, 0, base, False
+        # Behind a quote mark outside of the item that holds the open quote.
+        astray = found > 0 and _column(text, at, _quote_marker(text, at, stop, 0)) <= hosts.owner
         attaches = plus.attaches(at, stop, value)
         above = None if at in plus.ends else value
         if attaches:
@@ -1007,7 +1028,7 @@ def _line_states(text):
             # A list marker with nothing behind it is text in a quote.
             empty = content == stop or (inner == stop and text[content:stop].rstrip()[-1] == '>')
             if empty or (absorbed and columns) or (
-                    not absorbed and _OWN_BLOCK.match(text, inner, stop)) or (
+                    not absorbed and _OWN_BLOCK.match(text, inner, stop) and not _DASHES.match(text, inner, stop)) or (
                     _REGION_LINE.match(text, inner, stop)) or (
                     text[content] == '+' and content in _tables(text)[1]):
                 value = None
@@ -1021,7 +1042,7 @@ def _line_states(text):
                     titled and text.startswith('::', content) and text[content + 2:stop].strip()):
                 # The next term of the list ends the description above it.
                 value, label = None, (found, indent - base)
-            elif _CAPTION_START.match(text, content, stop) and hosts.takes(found, indent):
+            elif _CAPTION_START.match(text, content, stop) and not astray and hosts.takes(found, indent, base):
                 value, label = None, (found, indent - base)
                 captions.add(content)
                 captioned = True
@@ -1037,11 +1058,11 @@ def _line_states(text):
                 host = value is None and _FIGURE_HOST.match(text, content, stop) is not None
                 value, described = (found, _owner_column(text, at, indent, found, base)[0]), None
         if above is not None and ((found and not above[0]) or (
-                columns and found and _column(text, at, _quote_marker(text, at, stop, 0)) <= hosts.owner) or (
+                columns and (astray or found > above[0])) or (
                 columns and text[body] in '[:' and owner[text[body] == ':'] in (False, None)) or (
                 columns and not hosts.lists(indent) and not plus.lists_in(found) and (plus.host in (None, '>') or found < above[0]))):
             # A marker below an open paragraph outside of a list is text of it
-            # (C2-B-015), as behind a quote mark outside of the item that holds the quote.
+            # (C2-B-015), and so is one behind a further quote mark.
             continued[at] = 'lazy'
             value, (note, described) = above, owner
             if not above[0]:
@@ -1056,7 +1077,7 @@ def _line_states(text):
         marks = _marks(text[at:inner])
         if columns and (term < 0 or inner == stop):
             marks = _held_marks(marks, term, inner == stop)
-        hosts.read(text, (content, inner), stop, (found, indent, quotes), columns, marks, above, value)
+        hosts.read(text, (content, inner), stop, (found + quotes, indent, base, edge), columns, marks, above, value)
         hosts.block = hosts.block and not captioned
         if (outside and (above is None or columns)) or len(hosts.divs) < verse.divs:
             verse.divs = 0
@@ -3412,6 +3433,8 @@ class _BaseCarveLexer(RegexLexer, metaclass=_ScanMeta):
 
     def get_tokens_unprocessed(self, text, stack=('root',)):
         whole = tuple(stack) == ('root',)
+        if whole:
+            _DOCUMENT[0] = text
         tokens = self._attach_attributes(text, self._iter_tokens(text, stack), whole)
         if not whole or '[^' not in text:
             yield from tokens

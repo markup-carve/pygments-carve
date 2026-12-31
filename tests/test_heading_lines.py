@@ -139,3 +139,42 @@ def test_a_heading_line_below_text_that_looks_like_a_block(source):
 @pytest.mark.parametrize('above', ['- > a\n  > ^ c\n', '- > - # A\n  >   text\n', '- > [a]: /url\n'])
 def test_an_include_below_text_of_a_quote_in_an_item_is_text(above):
     assert not any(token is Name.Namespace for token, _ in lex(above + '{{ a.crv }}\n'))
+
+
+@pytest.mark.parametrize('first, further', [('> ', '> '), ('- ', '  '), ('- > ', '  > ')])
+@pytest.mark.parametrize('line', ['---', '___'])
+def test_a_heading_line_below_a_run_of_hyphens_is_text(first, further, line):
+    assert headings(f'{first}{line}\n{further}= H\n') == []
+
+
+def test_time_is_linear_below_deeply_nested_markers():
+    from pygments_carve import scanner
+
+    calls = []
+    states = scanner._line_states
+    line = '- > ' * 12 + '= x\n'
+
+    def counted(text):
+        calls.append('line-states' not in scanner._indexes(text) and len(text) > len(line))
+        return states(text)
+
+    scanner._line_states = counted
+    try:
+        list(CarveLexer().get_tokens(line * 40))
+    finally:
+        scanner._line_states = states
+    assert sum(calls) == 1
+
+
+@pytest.mark.parametrize('marker, further', [('- [x] ', '  '), ('[^n]: ', '  '), ('- ', '  '), ('1. ', '   ')])
+@pytest.mark.parametrize('block', ['| a |', '![a](b)', '- ![a](b)'])
+def test_a_heading_below_a_captioned_block_of_a_quote(marker, further, block):
+    indent = '  ' if block[0] == '-' else ''
+    assert headings(f'{marker}> {block}\n{further}> {indent}^ c\n= H\n') == ['H']
+
+
+@pytest.mark.parametrize('source, count', [
+    ('- a\n+\n> - > b\n> - > c\n', 3), ('- a\n+\n> - > b\n> - c\n', 3), ('> - b\n>   c\n> > - d\n> - e\n', 2),
+])
+def test_the_items_of_a_quoted_list(source, count):
+    assert [value for token, value in lex(source) if token is Punctuation].count('-') == count
