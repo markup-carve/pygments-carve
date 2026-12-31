@@ -1,2 +1,4 @@
 # Merges left out of the CHANGELOG on purpose, one per line as `<number>: <reason>`.
 174: temporary development pin, replaced by the published release pin in #176
+208: continuous integration only
+213: license metadata only; the package contents are unchanged

@@ -6,6 +6,29 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.2.3] - 2026-12-30
+
+### Fixes
+
+- Highlighting quoted or unclosed console code blocks no longer moves or drops source text (#200).
+- A code block ends where the engine ends it: at its closing fence, indented or not, or with the list item, quote or description that holds it (#200).
+- A `+` line ends a code or comment block that opens left of its list item's content, as Carve 0.2.4 does (#211).
+- Code and raw blocks with attributes behind the fence, such as ```` ``` {.x} ````, no longer turn the text below them into code (#199).
+- Attribute blocks are recognized in every form the engine accepts, such as `{.-note}` and `{.a}{.b}`, and the block below one keeps its color (#201).
+- A table row needs its closing pipe, and row and column span marks are colored only where they join cells, also in tables with header, body and footer rows (#202, #206).
+- A line that continues a paragraph is no longer colored as a list, a heading, a quote or a caption (#203, #209, #211).
+- `=` headings inside lists and quotes are colored, and `A. Smith` is plain text (#203).
+- An unclosed backtick, a doubled closing mark and `50%%` no longer change the color of the text behind them, and link destinations may hold balanced parentheses (#204).
+- List markers follow the style of their list, and the first marker of a footnote is colored (#211).
+
+### Improvements
+
+- A `+` line that attaches a block is colored (#209).
+- The format of raw inline content, as in `` `<b>`{=html} ``, is colored (#209).
+- The title of a link definition is colored on a line of its own (#211).
+- Long runs of attribute lines and lines of deeply mixed quote and list markers take far less time (#201, #211).
+- Validate the lexer against the published Carve 0.2.4 corpus and carve-grammars v0.2.10 (#212).
+
 ## [0.2.2] - 2026-12-15
 
 ### Improvements
