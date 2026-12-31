@@ -6,7 +6,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
-## [0.2.3] - 2026-12-30
+## [0.2.3] - 2026-12-31
 
 ### Fixes
 
@@ -17,6 +17,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Attribute blocks are recognized in every form the engine accepts, such as `{.-note}` and `{.a}{.b}`, and the block below one keeps its color (#201).
 - A table row needs its closing pipe, and row and column span marks are colored only where they join cells, also in tables with header, body and footer rows (#202, #206).
 - A line that continues a paragraph is no longer colored as a list, a heading, a quote or a caption (#203, #209, #211).
+- A code or comment block that opens behind list, quote or task markers is colored as one, and ends with the container that holds it (#219).
+- A heading line below open text is plain text, and description lists are read by their own columns (#219).
 - `=` headings inside lists and quotes are colored, and `A. Smith` is plain text (#203).
 - An unclosed backtick, a doubled closing mark and `50%%` no longer change the color of the text behind them, and link destinations may hold balanced parentheses (#204).
 - List markers follow the style of their list, and the first marker of a footnote is colored (#211).
