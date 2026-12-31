@@ -256,3 +256,49 @@ def test_what_goes_on_below_a_line(source, number, expected):
 ])
 def test_where_a_description_list_ends(source, number, expected):
     assert line_kinds(source, number) == expected
+
+
+@pytest.mark.parametrize('source, number, expected', [
+    # A comment closer needs neither the indent nor the quote marks of its opener.
+    ('- %%%\n%%%\n- ```\n  x\n  ```\n', 3, '  c'),
+    ('> %%%\n%%%\n> - ```\n>   x\n', 3, 'p   c'),
+    ('- > %%%\n%%%\n- ```\n  x\n', 3, '  c'),
+    ('- a\n\n  %%%\n  - ```\n%%%\n- ```\n  x\n', 6, '  c'),
+    # A line outside of the item ends an open comment.
+    ('- %%%\n  - ```\nb\n\n- ```\n  x\n', 5, '  c'),
+    # A quote mark at the item's column ends the item and its line block.
+    ('> - > ::: |\n> > # H\n', 1, 'p p p h'),
+    ('> - > ::: |\n>   > # H\n', 1, 'p   p t t'),
+    ('> 1. - > ::: |\n>   > # H\n', 1, 'p   p p h'),
+    ('> - > - > ::: |\n>   > > # H\n', 1, 'p   p p p h'),
+    ('> - > - > ::: |\n>   >   > # H\n', 1, 'p   p   p t t'),
+    # A blank line without the quote mark ends the quote and its list.
+    ('> :: t\n\n> : ```\n>   x\n', 3, 'p   t'),
+    ('> > :: t\n>\n> > : ```\n> >   x\n', 3, 'p p   t'),
+    ('> :: t\n>\n> : ```\n>   x\n', 3, 'p   c'),
+    (':: t\n: > :: u\n\n: ```\n  x\n', 4, '  c'),
+    # A description starts at the column of its term, behind the quote mark.
+    ('> :: t\n>\n>   : ```\n>     x\n', 3, 'p     t'),
+    ('>  :: t\n> : ```\n>   x\n', 2, 'p   t'),
+    (' > :: t\n> : ```\n>   x\n', 2, 'p   c'),
+    (':: t\n: : ```\n    x\n', 2, '    t'),
+    (':: t\n\n  : a\n\n: ```\n  x\n', 5, '  t'),
+    (':: t\n: a\n\n  : b\n\n: ```\n  x\n', 6, '  c'),
+    # Tabs may follow the space of a list marker, and a tab alone is none.
+    ('- a\n  - \tb\n', 1, '  p  t'),
+    ('- a\n  1. \t b\n', 1, '  pp   t'),
+    ('- a\n  -\tb\n', 1, '  t t'),
+    ('= H\n  - \tb\n', 1, '  h  h'),
+    ('- = H\n  - \tb\n', 1, '  p  t'),
+    ('- a\n+\nb\n- \tc\n', 3, 'p  t'),
+    # The text behind a colon run starts with a space.
+    (':::\t|\n\n# H\n:::\n', 0, 'ttt t'),
+    (':::\t|\n\n# H\n:::\n', 2, 'p h'),
+    ('::: \t|\n\n# H\n:::\n', 2, 'p h'),
+    (':::  |\n# H\n:::\n', 1, 't t'),
+    (':::\t>\na\n', 0, 'ttt t'),
+    (':::\tnote\n# H\n', 1, 't t'),
+    (':::\t\n# H\n', 1, 'p h'),
+])
+def test_columns_tabs_and_closers(source, number, expected):
+    assert line_kinds(source, number) == expected
