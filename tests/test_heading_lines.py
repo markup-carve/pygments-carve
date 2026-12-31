@@ -119,3 +119,23 @@ def test_an_item_below_an_item_of_several_lines_keeps_its_marker(source):
 
 def test_a_caption_below_a_lazy_line_of_a_quote():
     assert (Generic.Subheading.Caption, 'cap') in lex('- > a\n  b\n  ^ cap\n')
+
+
+@pytest.mark.parametrize('source', [
+    '# A\n%% c\n  more\n# H\n', '1. item\n  ::: |\n  a\n# H\n', '- > ::: |\n  > a\n> # H\n', '\ufeff# A\n# H\n',
+])
+def test_a_heading_that_is_not_below_a_paragraph(source):
+    assert [value for _, token, value in CarveLexer().get_tokens_unprocessed(source)
+            if token is Generic.Heading][-1] == 'H'
+
+
+@pytest.mark.parametrize('source', [
+    '> ::: |\n> a\n- # H\n', '- [a]: /u\n# H\n', '> [a]: /u\n> # H\n', ' [a]: /u\n# H\n', '- > [a]: /u\n  > # H\n',
+])
+def test_a_heading_line_below_text_that_looks_like_a_block(source):
+    assert headings(source) == []
+
+
+@pytest.mark.parametrize('above', ['- > a\n  > ^ c\n', '- > - # A\n  >   text\n', '- > [a]: /url\n'])
+def test_an_include_below_text_of_a_quote_in_an_item_is_text(above):
+    assert not any(token is Name.Namespace for token, _ in lex(above + '{{ a.crv }}\n'))
