@@ -89,7 +89,7 @@ def code_only(pattern):
 rules = {state: list(entries) for state, entries in old._BaseCarveLexer.tokens.items()}
 block = rules['block']
 
-for state, indices in [('block', (1, 19)), ('deflist', (5,))]:
+for state, indices in [('block', (1, 18)), ('deflist', (5,))]:
     for index in indices:
         original = old._BaseCarveLexer.tokens[state][index]
         scan = original[0]
@@ -108,27 +108,22 @@ for index in (3, 4):
 for index in (5, 6):
     rule = old._BaseCarveLexer.tokens['block'][index]
     block[block.index(rule)] = changed(rule, code_only(rule[0]))
-for state, index in [('block', 7), ('block', 8), ('deflist', 3)]:
-    rule = old._BaseCarveLexer.tokens[state][index]
-    scan = rule[0]
-    entries = rules[state]
-    entries[entries.index(rule)] = changed(rule, old._ContainerFence(code_only(scan.opener), scan.quoted))
 
 # Quote and line-block fence labels use a quoted title in 0.2.
-block.insert(block.index(old._BaseCarveLexer.tokens['block'][9]),
+block.insert(block.index(old._BaseCarveLexer.tokens['block'][8]),
              (r'^(' + old._MARGIN + r')(:{3,})([ \t]*)([|>\\])( +)("[^"\n]*")',
               bygroups(Text, Punctuation, Text, old.Operator, Text, String.Double)))
 
-heading = old._BaseCarveLexer.tokens['block'][12]
+heading = old._BaseCarveLexer.tokens['block'][11]
 block[block.index(heading)] = changed(
     heading, r'^(' + old._MARGIN + r')((?:#{1,6}|={1,6}))( )(?=[^ \t\n])')
-break_rule = old._BaseCarveLexer.tokens['block'][13]
+break_rule = old._BaseCarveLexer.tokens['block'][12]
 block[block.index(break_rule)] = changed(break_rule, r'^' + old._MARGIN + r'\*{3,}[ \t]*$')
-caption = old._BaseCarveLexer.tokens['block'][11]
+caption = old._BaseCarveLexer.tokens['block'][10]
 block[block.index(caption)] = changed(caption, old._Marked('captions', r'^(' + old._MARGIN + r')(\^)([ \t]+)'))
 
 # A one-line attribute block can wait for the next block. A wrapped one is text.
-attribute = old._BaseCarveLexer.tokens['block'][34]
+attribute = old._BaseCarveLexer.tokens['block'][33]
 attribute_at = block.index(attribute)
 block[attribute_at] = changed(
     attribute, old._AttrsLine(r'^(' + old._MARGIN + r')(' + old._ATTRS
@@ -164,15 +159,15 @@ block[attribute_at:attribute_at] = [
 
 # A header mark is still structural. Glued alignment marks and GFM separator
 # rows are ordinary cell content in 0.2.
-header = old._BaseCarveLexer.tokens['block'][32]
+header = old._BaseCarveLexer.tokens['block'][31]
 HEADER_MARK = r'\|=(?=[ \t{<>?~|]|$)'
 block[block.index(header)] = changed(
     header, r'^(' + old._MARGIN + r')(' + HEADER_MARK + r')()(?=' + old._ROW_END + r')')
-cell = old._BaseCarveLexer.tokens['block'][33]
+cell = old._BaseCarveLexer.tokens['block'][32]
 block[block.index(cell)] = changed(cell, r'^(' + old._MARGIN + r')(\|)()(?=' + old._ROW_END + r')')
 
 # These read a `+` by its column. In 0.2 the lines above it decide.
-removed_block = {14, 15, 21, 22, 25, 26, 28}
+removed_block = {13, 14, 20, 21, 24, 25, 27}
 for index in sorted(removed_block, reverse=True):
     block.remove(old._BaseCarveLexer.tokens['block'][index])
 
@@ -182,7 +177,7 @@ block.insert(1, (old._Marked('plus', r'^([ \t]*(?:[^ \t\n]+[ \t]+)+)(\+)([ \t]*)
 
 block.insert(1, (old._Continued(), old._Continued.tokens))
 
-for index in (23, 24, 27, 29, 30):
+for index in (22, 23, 26, 28, 29):
     rule = old._BaseCarveLexer.tokens['block'][index]
     block[block.index(rule)] = changed(rule, code_only(rule[0]))
 
@@ -263,7 +258,7 @@ inline[inline.index(role)] = changed(role, old._Scan(
 # (C2-B-238). A backslash escape or a code span in the label hides a bracket.
 LEAF_LABEL = old._label(inner=r'`[^`\n]*`|[^\[\]\\\n]|\\.')
 rules['leaflabel'] = [(r'\[|\]', Punctuation)] + rules['rolebody'][2:]
-block.insert(block.index(old._BaseCarveLexer.tokens['block'][9]), (
+block.insert(block.index(old._BaseCarveLexer.tokens['block'][8]), (
     r'^(' + old._MARGIN + r')(::)(' + EXTENSION_NAME + r')(' + LEAF_LABEL + r')((?:'
     + old._SPAN_ATTRS + r')*)([ \t]*)$',
     bygroups(Text, Punctuation, Name.Function, using(this, state='leaflabel'),
@@ -275,7 +270,7 @@ TYPED_BODY = (r'(---)( ?)([A-Za-z0-9]+)([ \t]*)(\n|\Z)((?:[^\n]*\n)*?)'
               r'(?:(---)([ \t]*)(?=\n|\Z)|([^\n]*)\Z)')
 TYPED_TOKENS = (Punctuation, Text, Keyword.Type, Text, Text,
                 Comment.Special, Punctuation, Text, Comment.Special)
-metadata_at = block.index(old._BaseCarveLexer.tokens['block'][9])
+metadata_at = block.index(old._BaseCarveLexer.tokens['block'][8])
 block[metadata_at:metadata_at] = [
     (r'(?<=\n\n)^' + TYPED_BODY, bygroups(*TYPED_TOKENS)),
     (r'^([ \t]+\n)' + TYPED_BODY, bygroups(Text, *TYPED_TOKENS)),
@@ -283,11 +278,11 @@ block[metadata_at:metadata_at] = [
 ]
 
 # Ordered markers take a task box too, after the spaces they need (C2-B-046).
-task = block.index(next(rule for rule in block if rule[1:] == old._BaseCarveLexer.tokens['block'][24][1:]))
+task = block.index(next(rule for rule in block if rule[1:] == old._BaseCarveLexer.tokens['block'][23][1:]))
 block.insert(task, (
     code_only(r'^(' + old._MARGIN + r')(?:((?:' + old._ORDERED_ONE + '|' + old._DOT + r')(?:' + old._ATTRS + r')?)( )'
               r'|(' + old._ORDERED_TWO + r'(?:' + old._ATTRS + r')?)(  ))'
-              r'(\[[ xX_>?/!-]\])(?= +[ \t]*[^ \t\n])' + old._TASK_TAIL),
+              r'(\[[ xX_>?/!-]\])(?= +[ \t]*[^ \t\n])' + old._NESTED_TAIL),
     bygroups(Text, Number.Integer, Text, Number.Integer, Text, Name.Constant, Text,
              old.using(old.this, state='nested'))))
 
