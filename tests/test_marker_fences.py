@@ -114,9 +114,60 @@ def test_a_byte_order_mark_and_marker_attributes():
     ('- ::: |\n  = H\n= I\n', 2, 'p h'),
     ('::: |\na\n:::\n= H\n', 3, 'p h'),
     ('> > ::: |\n\n= H\n', 2, 'p h'),
-    # The first line of a footnote.
+    # The first line of a footnote opens a block.
     ('[^n]: = H\n', 0, 'ppppp p h'),
     ('[^n]: ::: |\n  = H\n', 1, '  t t'),
 ])
 def test_lines_that_are_text(source, number, expected):
+    assert line_kinds(source, number) == expected
+
+
+@pytest.mark.parametrize('source, number, expected', [
+    # The next term ends a description, whatever its paragraph is in.
+    (':: t\n: > a\n:: next\n= H\n', 3, 'p h'),
+    # A region marker ends a heading; a comment leaves it open.
+    ('= A\n%% #region r\n  b\n{{ a.crv }}\n', 3, 'tt ttttt tt'),
+    ('= A\n%% c\n  b\n{{ a.crv }}\n', 3, 'pp ppppp pp'),
+    # A comment ends an abbreviation.
+    ('*[A]: hello\n%% c\n  = H\n', 2, '  p h'),
+    # A nested list starts with 1 below a paragraph (C2-B-015).
+    ('> - a\n>   b\n>   2024. c\n', 2, 'p   ttttt t'),
+    ('- a\n  2024. b\n', 1, '  ttttt t'),
+    ('- a\n  1. b\n', 1, '  pp t'),
+    ('- a\n    - b\n  2. c\n', 2, '  pp t'),
+    ('> 2. a\n>    b\n> 3. c\n', 2, 'p pp t'),
+    # A caret outside of the note or the description that holds the quote.
+    ('[^n]: > a\n^ cap\n= H\n', 1, 't ttt'),
+    ('[^n]: > a\n^ cap\n= H\n', 2, 't t'),
+    (':: t\n: > a\n^ cap\n', 2, 't ttt'),
+    ('[^n]: > a\n  ^ cap\n', 1, '  p ppp'),
+    # A quote mark outside of the item that holds the heading.
+    ('- > = A\n>   b\n{{ a.crv }}\n', 2, 'tt ttttt tt'),
+    # A block outside of a line block closes it.
+    ('- ::: |\n  a\n***\n  b\n# H\n', 4, 't t'),
+    ('- ::: |\n  a\n:::\n  b\n# H\n', 4, 't t'),
+    ('- ::: |\n  a\n| b |\n  c\n[a]: /url\n', 4, 'tttt tttt'),
+])
+def test_what_ends_a_block_around_a_line(source, number, expected):
+    assert line_kinds(source, number) == expected
+
+
+@pytest.mark.parametrize('source, number, expected', [
+    (':: t\n: a\n: ```\n  x\n  ```\n', 3, '  c'),
+    ('[^a]: x\n[^b]: ```\n  y\n  ```\n', 2, '  c'),
+    # A tab counts to its column.
+    ('    - ```\n\tx\n', 1, ' t'),
+    ('- ```\n\tx\n\t```\n', 2, ' ppp'),
+    ('> - ```\n> \tx\n', 1, 'p  c'),
+    # Backticks in the attributes of the marker open nothing.
+    ('-{k="```"} ```\n  x\n  ```\n', 1, '  c'),
+    ('- ```\n  ``` ```\n  x\n', 2, '  c'),
+    ('::: |\n`a %% b` c\n', 1, 'pc cc cp t'),
+    ('- a\n  01. b\n', 1, '  ppp t'),
+    # A label that names no footnote.
+    ('[^ ]: ```\n  b\n', 1, '  t'),
+    ('[^a[b]: ```\n  b\n', 1, '  t'),
+    ('[^a\\]b]: ```\n  b\n  ```\n', 1, '  c'),
+])
+def test_how_markers_and_bodies_are_read(source, number, expected):
     assert line_kinds(source, number) == expected
