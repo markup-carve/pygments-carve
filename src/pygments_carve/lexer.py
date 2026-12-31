@@ -15,43 +15,9 @@ class CommentFenceScan2(old._CommentFenceScan):
     """End only on a full closer line of at least the opener's width."""
 
     def end(self, text, opened):
-        line = opened.start(2)
-        depth = old._fence_depth(opened.group(3))
-        base = old._line_prefix(text, line, opened.start(5))[2]
-        column = old._column(text, line, opened.start(5))
-        left = self.scan.own_line and not depth and column < old._fence_column(text, line)[1]
-        if self.scan.own_line:
-            owner, verse = old._owner_column(text, line, column, depth, base)
-            if verse and column - owner > 3:
-                return None
-            column = owner
-        elif opened.group(4).startswith('[^'):
-            column = old._column(text, line, opened.start(4)) + 2
-        else:
-            last = None
-            for last in old._LIST_MARKER.finditer(opened.group(3)):
-                pass
-            if last and last.group(1) and not opened.group(3)[last.end():].strip():
-                column = old._column(text, line, opened.start(3) + last.end(1) - 3)
-        closer = re.compile(r'(?:[ \t]*> ){0,%d}[ \t]*%%{%d,}[ \t]*$'
-                            % (depth, len(opened.group(5))))
-        at = opened.end()
-        if not opened.group(7):
-            return self._held(text, line, at)
-        while at < len(text):
-            stop = text.find('\n', at)
-            stop = len(text) if stop == -1 else stop
-            if closer.match(text, at, stop):
-                return self._held(text, line, stop)
-            if left and old._PLUS_ATTACHES.match(text, at) and text[text.rfind('\n', 0, at - 1) + 1:at].strip():
-                # The `+` ends a body that opens left of the item's content (C2-B-256).
-                return self._held(text, line, at)
-            found, width, _, indent = old._line_prefix(text, at, stop)
-            if not text.startswith('%%', at + width):
-                if found < depth or (at + width < stop and indent < column):
-                    return self._held(text, line, at)
-            at = stop + 1
-        return self._held(text, line, len(text))
+        end = old._comment_end(text, opened.start(2), opened.start(5), opened.end(),
+                               len(opened.group(5)), self.scan.own_line)
+        return end if end is None else self._held(text, opened.start(2), end)
 
 
 class CommentFence2(old._CommentFence):
@@ -111,7 +77,7 @@ for index in (5, 6):
 
 # Quote and line-block fence labels use a quoted title in 0.2.
 block.insert(block.index(old._BaseCarveLexer.tokens['block'][8]),
-             (r'^(' + old._MARGIN + r')(:{3,})([ \t]+)([|>\\])( +)("[^"\n]*")',
+             (r'^(' + old._MARGIN + r')(:{3,})( +)([|>\\])( +)("[^"\n]*")',
               bygroups(Text, Punctuation, Text, old.Operator, Text, String.Double)))
 
 heading = old._BaseCarveLexer.tokens['block'][11]
