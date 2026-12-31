@@ -4,7 +4,7 @@ Base: 745aebd. Measured code: 20418d5. Engine: @markup-carve/carve 0.2.4.
 
 ## Findings
 
-Each test failed before its fix, and each expected color follows the tree that carve-js 0.2.4 parses for the same input. No existing test or expectation changed. The color tests are the cases of `test_columns_tabs_and_closers` in `tests/test_marker_fences.py`.
+Every finding has at least one case that failed before its fix. The other cases guard the neighboring forms and passed before. Each expected color follows the tree that carve-js 0.2.4 parses for the same input. No existing test or expectation changed. The color tests are the cases of `test_columns_tabs_and_closers` in `tests/test_marker_fences.py`.
 
 | Finding | What changed | Rule | Test |
 |---|---|---|---|
@@ -55,7 +55,7 @@ These shapes still grow faster than the nesting, about threefold to fourfold per
 
 ## Cost at 128 KB
 
-CPU seconds, best of eight runs. The change request of 745aebd counted instructions; these are times, so a few percent is noise.
+CPU seconds, best of eight runs. The pull request counted instructions; these are times, so a few percent is noise.
 
 | Input | main | 745aebd | here | here / main | here / 745aebd |
 |---|---|---|---|---|---|
