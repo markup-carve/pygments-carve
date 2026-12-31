@@ -529,6 +529,7 @@ _ABSORBED = re.compile(
 _DASHES = re.compile(r'(?:-{3,}|_{3,})[ \t]*$')
 #: What defines something only outside of every container, and is text in one (C2-B-081).
 _ROOT_ONLY = re.compile(r'\*?\[[^\]\n]+\]: |\{\$')
+_ROOT_LABEL = re.compile(r'\*?\[')
 _ATTRS_ALONE = re.compile(r'(?:' + _ATTRS_LINE + r')+[ \t]*$')
 
 
@@ -563,6 +564,8 @@ class _PlusHosts:
         self.marks = set()
         self.ends = set()
         self.host = self.region = self.inner = None
+        #: The quotes around the item that holds the attached block.
+        self.region_depth = 0
         #: ``(depth, column, style, divs)`` of the open lists, outermost first. A
         #: column counts from the content edge of the quote that holds the list.
         self.lists = []
@@ -601,7 +604,7 @@ class _PlusHosts:
     def _ends_region(self, line, paragraph):
         if self.divs > self.host_divs:
             return False
-        item = _SIBLING.match(line) if self.region != '>' else None
+        item = _SIBLING.match(line) if self.region != '>' and not self.region_depth else None
         if item:
             styles = _styles(item.group(1))
             if self.region in styles:
@@ -616,6 +619,7 @@ class _PlusHosts:
 
     def _attach(self, host, at):
         self.region, self.inner, self.host_divs = host, None, self.divs
+        self.region_depth = self.lists[-1][0] if self.lists and host != '>' else 0
         self.attached = []
         self.marks.add(at)
         self.after_plus, self.seen, self.pending = True, False, False
@@ -660,9 +664,13 @@ class _PlusHosts:
             # The quotes that the blank line is not in end there.
             while self.lists and self.lists[-1][0] > depth:
                 self.lists.pop()
+                if not self.lists and self.host != '>':
+                    self.host = None
         if not self.region:
-            if content < stop and not columns and not skipped and (before is None or paragraph is None):
+            if self.lists and content < stop and not columns and not skipped and (before is None or paragraph is None):
                 self._leave_lists(_quoted_indent(text, at, stop, depth), depth)
+                if not self.lists and self.host != '>':
+                    self.host = None
             if marks and (columns or before is None or paragraph is None):
                 self.host, self.host_divs = self._innermost(marks), self.divs
                 attaches = columns and text[content:stop].rstrip() == '+' and self._marker_attaches(prefix, stop)
@@ -684,17 +692,22 @@ class _PlusHosts:
         if not opened or stop == len(text):
             return
         run = opened.group(1)
-        if run[0] == '%':
-            self.body_end = _comment_end(text, at, content, stop + 1, len(run), not columns) or 0
-            return
         outer, item = _fence_column(text, at)
+        above = text.rfind('\n', 0, max(at - 1, 0)) + 1
+        if run[0] == '%' and not columns and _indexes(text)['continued'].get(above) == 'verse':
+            # carve-js reads a comment below a line of an open stanza outside of its item.
+            outer = item = 0
         left = not columns and _indent(text, at) < item
         if columns:
             item = marks[-1][1][0] not in '>:[' if marks else False
         least = self._least_indents(outer, _column(text, at, content), marks)
-        self.body_end, closed = _fence_end(text, stop + 1, run, least, item, left)
+        closer = _full_comment_closer(len(least) - 1, len(run)) if run[0] == '%' else None
+        self.body_end, closed = _fence_end(text, stop + 1, run, least, item, left, closer)
+        if closer:
+            _indexes(text)['comment-ends'][at] = content, self.body_end
+            _hold_comment(text, at, self.body_end)
         _keep_fence(text, at, self.body_end, closed)
-        if marks:
+        if marks and not closer:
             _indexes(text)['marker-fences'][at] = content, self.body_end, closed
 
     def _least_indents(self, outer, content, marks):
@@ -720,14 +733,35 @@ class _PlusHosts:
         nested = not n or lists[n - 1][0] < depth or indent > lists[n - 1][1]
         return nested and not _FIRST_ITEM.match(text, at)
 
-    def in_item(self):
-        """Whether the host is an item, with no div opened in it."""
-        return self.host not in (None, '>') and self.host_divs >= self.divs
+    def in_item(self, depth):
+        """Whether the host is an item in no more quotes than that, with no div opened in it."""
+        return self.host not in (None, '>') and self.host_divs >= self.divs and (
+            not self.lists or self.lists[-1][0] <= depth)
 
     def item(self, depth, column):
         """The marker column of the open item that holds that column, or -1."""
-        n = bisect.bisect_left(self.lists, (depth, column))
-        return self.lists[n - 1][1] if n and self.lists[n - 1][0] == depth else -1
+        lists = self.attached if self.region_depth and self.region else self.lists
+        n = bisect.bisect_left(lists, (depth, column))
+        return lists[n - 1][1] if n and lists[n - 1][0] == depth else -1
+
+    def held_quotes(self, at, depth):
+        """How many of the line's first ``depth`` quote marks stand in the items
+        that hold those quotes. The caller reads the first one."""
+        text, lists = self.text, self.attached if self.region else self.lists
+        n = bisect.bisect_left(lists, (1,))
+        if n == len(lists) or lists[n][0] >= depth:
+            return depth
+        column = edge = 0
+        for nth in range(depth):
+            while text[at] in ' \t':
+                column += 4 - column % 4 if text[at] == '\t' else 1
+                at += 1
+            while nth and n < len(lists) and lists[n][0] <= nth:
+                if lists[n][0] == nth and column - edge <= lists[n][1]:
+                    return nth
+                n += 1
+            at, column, edge = at + 1, column + 1, column + 2
+        return depth
 
     def lists_in(self, depth, indent):
         """Whether a list marker at ``indent`` belongs to a list that is open in
@@ -815,11 +849,10 @@ def _held_marks(marks, term, empty):
     depth = edge = 0
     for n, (column, marker) in enumerate(marks):
         if marker == ':' and (depth, column - edge) != term:
-            marks = marks[:n]
-            break
+            return marks[:n]
         if marker == '>':
             depth, edge = depth + 1, column + 2
-    return marks[:-1] if empty and marks and marks[-1][1][0] not in '>[' else marks
+    return marks[:-1] if empty and marks and marks[-1][1] != '>' else marks
 
 
 @lru_cache(maxsize=1024)
@@ -846,7 +879,7 @@ _MARKED_LINE = r'^([ \t]*)((?:(?:>|::?|(?:[-*]|' + _ORDERED + r'|\.)(?:' + _ATTR
 #: An item that starts a list, which ends an attached paragraph (C2-B-015).
 _FIRST_ITEM = re.compile(r'(?:[-*]|\.|(?:0{0,8}1|[aAiI])[.)])(?:' + _ATTRS + r')? [ \t]*[^ \t\n]')
 #: A marker with nothing behind it, which is text.
-_LONE_MARKER = re.compile(r'(?:[-*:.]|' + _ORDERED + r')[ \t]*$')
+_LONE_MARKER = re.compile(r'(?:[-*:.]|\[\^' + _NOTE_LABEL + r'\]:|' + _ORDERED + r')[ \t]*$')
 _SIBLING = re.compile(r'([-*]|' + _ORDERED + r'|\.)(?:' + _ATTRS + r')? [ \t]*[^ \t\n]')
 
 
@@ -943,7 +976,7 @@ class _CaptionHosts:
     def _own(self, text, content, stop, indent, marks):
         """Keep the open items, and the one that holds the quote of this line."""
         lead = marks[0][0] if marks else indent
-        if content < stop:
+        if content < stop or marks:
             while self.items and self.items[-1] >= lead:
                 self.items.pop()
             if self.note is not None and self.note >= lead:
@@ -967,6 +1000,8 @@ class _CaptionHosts:
             self.owner = self.items[item - 1] if item else -1
             if self.note is not None and self.owner < self.note < quote:
                 self.owner = self.note
+        elif content < stop:
+            self.owner = -1
 
 
 class _Terms:
@@ -980,14 +1015,13 @@ class _Terms:
         #: Whether the last term has no description yet.
         self.bare = False
 
-    def enter(self, at, colon):
+    def enter(self, line, colon):
         """Go back to the outer list whose terms stand where the line does."""
-        while self.outer and at < self.outer[-1]:
-            self.outer.pop()
-        if self.outer and at == self.outer[-1]:
+        while self.outer and _indent_behind(line, self.outer[-1][0]) <= self.outer[-1][1]:
             outer = self.outer.pop()
-            if colon:
+            if colon and line[2:] == outer:
                 self.open = outer
+                break
 
     def leave(self, depth):
         """Close the lists in the quotes that a blank line at that depth ends (C2-B-032)."""
@@ -996,16 +1030,33 @@ class _Terms:
         if self.open[0] > depth:
             self.open, self.bare = self._none, False
 
-    def start(self, at):
-        if self._none < self.open < at and not self.bare:
-            self.outer.append(self.open)
+    def start(self, at, line, colon):
+        """Take in a term at ``at``, behind the markers of the line, if any."""
+        if self.open not in (self._none, at):
+            if not self.bare and not self._ends(line, colon):
+                self.outer.append(self.open)
         self.open, self.bare = at, True
 
-    def read(self, indent, colon):
+    def read(self, line, colon):
         """Take in a block that starts no term: one left of the terms ends their
         list, and so does any below a term without a description."""
-        if indent < self.open[1] or (not colon and (self.bare or indent == self.open[1])):
+        if self.open != self._none and (self.bare and not colon or self._ends(line, colon)):
             self.open = self._none
+
+    def _ends(self, line, colon):
+        """Whether the line stands left of the terms, or at them and holds no
+        description. A deeper quote counts from where its mark stands."""
+        indent = _indent_behind(line, self.open[0])
+        return indent < self.open[1] or (indent == self.open[1] and not colon)
+
+
+def _indent_behind(line, depth):
+    """The indent of a line, as its text, its offset, its quotes and its indent
+    behind them, in the quote at ``depth``, or -1 where it is not in that quote."""
+    text, at, found, indent = line
+    if found <= depth:
+        return indent if found == depth else -1
+    return _quoted_indent(text, at, _line_end(text, at), depth)
 
 
 class _LineBlock:
@@ -1014,7 +1065,7 @@ class _LineBlock:
     quote, an attribute line or a definition outside of the container ends it
     (C2-B-024)."""
 
-    _ends = re.compile(_HEADING_MARK + r'[ \t]+[^ \t\n]|\*?\[[^\]\n]+\]: |' + _ATTRS + r'[ \t]*$')
+    _ends = re.compile(_HEADING_MARK + r'[ \t]+[^ \t\n]|\*?\[[^\]\n]+\]: +[^ \t\n]|' + _ATTRS + r'[ \t]*$')
 
     def __init__(self):
         self.depth = self.column = self.divs = 0
@@ -1093,7 +1144,13 @@ def _line_states(text):
     host, fresh = False, True
     plus = _PlusHosts(text)
     memo['plus'], memo['region-ends'] = plus.marks, plus.ends
-    memo['marker-fences'] = {}
+    #: The column of the first marker of a line that is text.
+    flat = memo['flat-markers'] = {}
+    #: How many quote marks of a lazy line are marks, where one is outside of its item.
+    held_quotes = memo['held-quotes'] = {}
+    #: The lines that a `+` puts in an item.
+    attached = memo['attached'] = set()
+    memo['marker-fences'], memo['comment-ends'] = {}, {}
     captions = memo['captions'] = set()
     hosts = _CaptionHosts()
     verse = _LineBlock()
@@ -1136,6 +1193,9 @@ def _line_states(text):
         inner, quotes, edge, outside = body, 0, base, False
         # Behind a quote mark outside of the item that holds the open quote.
         astray = found > 0 and _column(text, at, _quote_marker(text, at, stop, 0)) <= hosts.owner
+        inside = found
+        if value is not None and not astray and found > 1:
+            inside = plus.held_quotes(at, min(found, value[0]))
         if verse.holds(text, at, body, stop, found, hosts.divs):
             continued[at] = 'verse'
             verses[at] = _quote_marker(text, at, stop, verse.depth - 1) + 1 if verse.depth else at
@@ -1145,6 +1205,7 @@ def _line_states(text):
             continue
         attaches = plus.attaches(at, stop, value)
         above = None if at in plus.ends else value
+        value_depth = above[0] if above else 0
         if attaches:
             value = label = described = None
             fresh = True
@@ -1157,15 +1218,17 @@ def _line_states(text):
             label = None
             del states[1][at]
         if terms.outer and body < stop and (value is None or text[body] == ':'):
-            terms.enter((found, indent - base), text[body] == ':')
+            terms.enter((text, at, found, indent - base), text[body] == ':')
         place = found, indent, base
         if label is not None and _SIBLING.match(text, body, stop) and not _loose(
                 text, body, place, owner, hosts, plus, label[0], terms.open):
             # A nested list ends a heading or a term as it ends a paragraph.
             label = None
             del states[1][at]
-        absorbed = titled = goes_on = False
-        if text[body:stop].strip() == '':
+        absorbed = titled = goes_on = boxed = False
+        if text[body:stop].strip() == '' and not (
+                # A quote mark is text of a heading.
+                label is not None and not expands and found > label[0] and _continues(text, at, stop, found, label)):
             value = label = None
             fresh = True
             terms.leave(found)
@@ -1181,11 +1244,17 @@ def _line_states(text):
             pass
         elif label is not None and _continues(text, at, stop, found, label):
             goes_on = True
+            if _LONE_MARKER.match(text, body, stop):
+                flat[at] = indent
             if expands:
                 continued[at] = 'expansion'
         else:
             label, expands = None, False
-            columns = () if _LONE_MARKER.match(text, body, stop) else _content_columns(text, body, stop, at)
+            lone = _LONE_MARKER.match(text, body, stop)
+            columns = () if lone else _content_columns(text, body, stop, at)
+            # `. . .` is prose.
+            if lone or (not columns and text.startswith('. ', body)):
+                flat[at] = indent
             content = _past_markers(text, body, stop) if columns else body
             inner = _past_opened_quotes(text, content, stop) if columns else content
             opened = [column for column, marker in _marks(text[at:inner]) if marker == '>'] if inner > content else ()
@@ -1201,20 +1270,27 @@ def _line_states(text):
             defines = absorbed and at == body and not plus.divs and not plus.region
             definition = _LINK_DEFINITION.match(text, at, stop) if defines else None
             defines = definition or (defines and _ABBREVIATION.match(text, at, stop))
+            if absorbed and not defines and (_ROOT_LABEL.match(text, inner, stop) or (
+                    text.startswith('::', inner) and not text[inner + 2:stop].strip())):
+                absorbed = False
             if note and defines:
                 # A definition ends the footnote above it.
                 value = None
             if at == body and (value is None or columns):
                 note = text.startswith('[^', body)
-            # A list marker with nothing behind it is text in a quote.
-            empty = content == stop or (inner == stop and text[content:stop].rstrip()[-1] == '>')
+            # A list marker with nothing behind it is text in a quote, and a task
+            # box alone is text of its item.
+            boxed = columns and text[body:stop].rstrip(' \t')[-1] == ']'
+            empty = (content == stop and not boxed) or (inner == stop and text[content:stop].rstrip()[-1:] == '>')
             if empty or (absorbed and columns) or (
                     not absorbed and _OWN_BLOCK.match(text, inner, stop) and not _DASHES.match(text, inner, stop)) or (
                     _REGION_LINE.match(text, inner, stop)) or (
                     text[content] == '+' and content in _tables(text)[1]):
                 value = None
                 if titled and columns:
-                    label = found + quotes, (_column(text, at, inner) if quotes else columns[-1]) - edge
+                    # Behind a task box or a note label the marker stands at its own column.
+                    own = quotes or text[body:content].rstrip().endswith((']', ']:'))
+                    label = found + quotes, (_column(text, at, inner) if own else columns[-1]) - edge
             elif columns:
                 value = found + quotes, _column(text, at, inner) if quotes else columns[-1]
                 marker = body + len(text[body:content].rstrip()) - 1
@@ -1242,25 +1318,30 @@ def _line_states(text):
         loose = above is not None and (_loose(text, body, place, owner, hosts, plus, above[0], terms.open) if columns else (
             # A term, too, is text of the paragraph.
             value is not None and absorbed and (found, indent - base) != terms.open and text.startswith('::', body)))
-        if above is not None and (astray or loose or found > above[0]):
+        strays = inside < min(found, value_depth)
+        if above is not None and (astray or strays or loose or found > above[0]):
             # A marker below an open paragraph outside of a list is text of it
             # (C2-B-015), and so is a further quote mark (C2-B-024).
             continued[at] = 'astray' if astray else 'lazy'
-            value, (note, described) = above, owner
+            if strays:
+                held_quotes[at] = inside
+            value, label, (note, described) = above, None, owner
             if not above[0]:
                 hosts.clear()
             at = stop + 1
             continue
         if columns and above is not None:
             begins.append(at - 1)
+            if plus.region and plus.region_depth <= found:
+                plus.ends.add(at)
         opens = content < stop and (above is None or value is None or columns)
         starts_term = opens and text.startswith('::', content) and titled and text[content + 2:stop].strip()
+        describes = (found, indent - base) == terms.open and body < stop and text[body] == ':' and not _LONE_MARKER.match(text, body, stop)
         if opens and above is None and not goes_on and not starts_term and not _LINE_COMMENT.match(text, body):
-            terms.read(indent - base, (found, indent - base) == terms.open and text[body] == ':'
-                       and not _LONE_MARKER.match(text, body, stop))
+            terms.read((text, at, found, indent - base), describes)
         written = marks = _marks(text[at:inner])
         if columns:
-            marks = _held_marks(marks, terms.open, inner == stop)
+            marks = _held_marks(marks, terms.open, inner == stop and not boxed)
         # A note opens only at column 0 outside of every container (C2-B-081).
         for n, (column, marker) in enumerate(marks):
             if marker[0] == '[' and (n or column or plus.region or hosts.at_div()):
@@ -1270,10 +1351,17 @@ def _line_states(text):
         if any(marker == ':' for _, marker in marks):
             terms.bare = False
         if marks != written:
+            flat[at] = written[len(marks)][0]
             # Behind a marker that is text no block opens.
-            inner, described = stop, None
+            label, content = None, at + _columns(text[at:inner]).index(flat[at])
+            inner, columns = content, columns if marks else ()
+            opened = [column for column, marker in marks if marker == '>']
+            quotes, edge = len(opened) - found, opened[-1] + 2 if opened else base
+            value = len(opened), flat[at]
+            described = None
         elif starts_term:
-            terms.start((found + quotes, _column(text, at, content) - edge))
+            terms.start((found + quotes, _column(text, at, content) - edge),
+                        (text, at, found, indent - base), describes)
         elif titled and (found, indent - base) == terms.open and text.startswith('::', body):
             # Below the text of a description.
             terms.bare = True
@@ -1283,7 +1371,10 @@ def _line_states(text):
             verse.divs = 0
         if plus.read(at, stop, inner, found + quotes, columns, marks, above, value):
             value, fresh = None, True
-        plus.open_fence(at, stop, inner, columns, marks)
+        if plus.region and not plus.region_depth:
+            attached.add(at)
+        if not goes_on:
+            plus.open_fence(at, stop, inner, columns, marks)
         if text.startswith(':::', inner) and _VERSE_START.match(text, inner, stop):
             note_at = hosts.note if not found and hosts.note is not None and hosts.note < indent else -1
             owner = max(plus.item(found, indent - base), note_at)
@@ -1303,13 +1394,15 @@ def _loose(text, at, place, owner, hosts, plus, depth, term):
     if text[at] == ':' and (found, indent - base) == term:
         return False
     if text[at] in '[:':
-        return owner[text[at] == ':'] in (False, None)
+        return owner[text[at] == ':'] in (False, None) or (text[at] == '[' and (found or indent) > 0)
     if (found, indent) == owner[1] or plus.nests(text, at, found, indent - base):
         return True
     if not found and hosts.at_note(indent):
         return True
+    if not found and plus.region not in (None, '>') and not plus.region_depth:
+        return False
     return not ((not found and hosts.lists(indent)) or plus.lists_in(found, indent - base)
-                or (found >= depth and plus.in_item()))
+                or (found >= depth and plus.in_item(found)))
 
 
 def _continues(text, line, stop, depth, label):
@@ -1518,6 +1611,12 @@ def _fence_stops(char, width, least):
     return re.compile('^(?:' + stops + ')', re.M).finditer
 
 
+def _marks_held(text, line, stop, least):
+    """Whether each quote mark that the line has stands in the containers of a fence."""
+    depth = min(_line_prefix(text, line, stop)[0], len(least) - 1)
+    return not depth or _in_containers(text, line, stop, least[:depth] + (0,)) is not None
+
+
 def _in_containers(text, line, stop, least):
     """The offset of the line's content if it stands in the containers of a fence,
     or None: ``least`` is the least indent in front of each quote mark of them and
@@ -1543,7 +1642,7 @@ _REGION_LINE = re.compile(r'%%(?!%)' + _REGION, re.M)
 _PLUS_ATTACHES = re.compile(r'\+[ \t]*\n(?:[ \t]*%%(?!%|' + _REGION + r')[^\n]*\n)*(?=[^ \t\n])(?!%%(?!%))', re.M)
 
 
-def _fence_end(text, at, run, least=(0,), item=False, left=False):
+def _fence_end(text, at, run, least=(0,), item=False, left=False, closer=None):
     """``(end, closed)`` of the fence body starting at ``at``.
 
     The body runs to its closer, a run at least as long at any indent, or to
@@ -1552,10 +1651,13 @@ def _fence_end(text, at, run, least=(0,), item=False, left=False):
     `_in_containers` takes it). In an ``item`` outside of quotes a `+` with a line
     below it attaches the rest to the body, unless the line above it is blank or
     holds quote markers alone (C2-B-242). It ends a body whose opener stands
-    ``left`` of the item's content (C2-B-256).
+    ``left`` of the item's content (C2-B-256). A line that ``closer`` matches
+    closes the body at any indent, if the quote marks it has are in the containers.
     """
     for found in _fence_stops(run[0], len(run), least)(text, at):
         line, stop = found.start(), _line_end(text, found.start())
+        if closer and closer.match(text, line, stop) and _marks_held(text, line, stop, least):
+            return stop, True
         content = _in_containers(text, line, stop, least)
         if content is not None:
             if text.startswith(run, content) and not text[content:stop].rstrip(' \t').strip(run[0]):
@@ -1568,7 +1670,7 @@ def _fence_end(text, at, run, least=(0,), item=False, left=False):
         if attached and left:
             return line, False
         if attached:
-            return _fence_end(text, attached.end(), run)
+            return _fence_end(text, attached.end(), run, closer=closer)
         # Blank lines below an unclosed body are not its own.
         body = text[at:line].rstrip(' \t\n')
         return (text.index('\n', at + len(body)) + 1 if body else at), False
@@ -1608,7 +1710,8 @@ def _fence_column(text, line):
     """
     memo = _indexes(text).setdefault('fence-column', {})
     fenced = _indexes(text).setdefault('fenced', {})
-    lazy = _indexes(text).get('continued', {})
+    lazy, flat = (_indexes(text).get(key, {}) for key in ('continued', 'flat-markers'))
+    opened, attached = _line_states(text)[0], _indexes(text)['attached']
     limit, at, path, result = _indent(text, line), line, [], None
     while result is None:
         if not at or not limit:
@@ -1633,11 +1736,11 @@ def _fence_column(text, line):
             break
         path.append((at, limit))
         if _indent(text, at) >= limit or not text[at:stop].strip(' \t') \
-                or _LINE_COMMENT.match(text, at, stop) or lazy.get(at) in ('lazy', 'astray'):
+                or _LINE_COMMENT.match(text, at, stop) or lazy.get(at) in ('lazy', 'astray', 'verse'):
             continue
         shape = _shape(text[at:stop], 0)
         held = [(column, kind) for column, kind in takewhile(lambda mark: mark[1] != 'quote', shape[1])
-                if column < limit]
+                if column < min(limit, flat.get(at, limit))]
         if held:
             column, kind = held[-1]
             item = 0
@@ -1647,7 +1750,9 @@ def _fence_column(text, line):
                 held = _past_markers(text, at, stop) < stop
                 item = next((content for content in contents if held and content > column), column + 1)
             result = column + 1, item
-        elif shape[1] or not _lazy(text, at):
+        elif at in attached:
+            continue
+        elif (shape[1] and at not in flat) or at not in opened or not _paragraph_line(text, at, stop):
             limit = min(limit, shape[0])
     for key in path:
         memo[key] = result
@@ -1967,9 +2072,14 @@ def _lazy(text, at):
     if not (_paragraph_line(text, at, _line_end(text, at))
             and _paragraph_line(text, start, at - 1)):
         return False
+    return _comment_start(text, start) == start
+
+
+def _comment_start(text, line):
+    """The line that opens the comment fence around the line at ``line``, or that line."""
     begins, ends = _indexes(text).get('comment-fences', ((), ()))
-    i = bisect.bisect_right(begins, start) - 1
-    return i < 0 or ends[i] <= start
+    i = bisect.bisect_right(begins, line) - 1
+    return line if i < 0 or ends[i] <= line else begins[i]
 
 
 class _CommentFence(_Scan):
@@ -2049,51 +2159,10 @@ def _hold_comment(text, line, end):
     return end
 
 
-#: The note at the end of a line's markers.
-_LAST_NOTE = re.compile(r'\[\^' + _NOTE_LABEL + r'\]:[ \t]*$')
-
-
-def _comment_end(text, line, content, at, width, own_line):
-    """The end of the comment fence whose opener stands at ``content`` and whose
-    body starts at ``at``, or None where the line opens none. Its closer needs
-    neither the indent nor the quote marks of the opener (C2-B-109)."""
-    prefix = text[line:content]
-    depth, column = _fence_depth(prefix), _column(text, line, content)
-    left = own_line and not depth and column < _fence_column(text, line)[1]
-    note = _LAST_NOTE.search(prefix)
-    if own_line:
-        owner, verse = _owner_column(text, line, column, depth, _line_prefix(text, line, content)[2])
-        # In a line block a `%%%` indented past 3 spaces is verse (CARVE-P9-044).
-        if verse and column - owner > 3:
-            return None
-        column = owner
-    elif note:
-        column = _column(text, line, line + note.start()) + 2
-    else:
-        last = None
-        for last in _LIST_MARKER.finditer(prefix):
-            pass
-        if last and last.group(1) and not prefix[last.end():].strip():
-            column = _column(text, line, line + last.start(1))
-    closer = _full_comment_closer(depth, width)
-    while at < len(text):
-        stop = _line_end(text, at)
-        if closer.match(text, at, stop):
-            return _hold_comment(text, line, stop)
-        if left and _PLUS_ATTACHES.match(text, at) and text[text.rfind('\n', 0, at - 1) + 1:at].strip():
-            # The `+` ends a body that opens left of the item's content (C2-B-256).
-            return _hold_comment(text, line, at)
-        found, blank, _, indent = _line_prefix(text, at, stop)
-        if not text.startswith('%%', at + blank) and (
-                found < depth or (at + blank < stop and indent < column)):
-            return _hold_comment(text, line, at)
-        at = stop + 1
-    return _hold_comment(text, line, len(text))
-
-
 @lru_cache(maxsize=256)
 def _full_comment_closer(depth, width):
-    """A closer that is a line of its own, at least as wide as the opener."""
+    """A closer that is a line of its own, at least as wide as the opener. It needs
+    neither the indent nor the quote marks of the opener (C2-B-109)."""
     return re.compile(r'(?:[ \t]*> ){0,%d}[ \t]*%%{%d,}[ \t]*$' % (depth, width))
 
 
@@ -2361,7 +2430,7 @@ def _lazy_marks(lexer, match):
     the paragraph stay quote marks, unless they stand outside of its item."""
     text = match.string
     at = match.start()
-    depth = _open_paragraph(text, at)[0] if _indexes(text)['continued'][at] == 'lazy' else 0
+    depth = _indexes(text)['held-quotes'].get(at, _open_paragraph(text, at)[0]) if _indexes(text)['continued'][at] == 'lazy' else 0
     quoted = re.compile(r'(?:[ \t]*>(?: +|$)){0,%d}' % depth, re.M).match(text, at, match.end())
     for mark in re.finditer(r'>|[^>]+', quoted.group()):
         yield at + mark.start(), Punctuation if mark.group() == '>' else Text, mark.group()
@@ -2491,7 +2560,7 @@ def _absorbed(text, line):
             # Indented, it opens its container's paragraph, not the root's.
             root = line
             while root and text[root] in ' \t\n':
-                root = text.rfind('\n', 0, root - 1) + 1
+                root = _comment_start(text, text.rfind('\n', 0, root - 1) + 1)
             memo[line] = text[line] in ' \t' if text[root] in ' \t\n' else (
                 root != line and not _NOTE_DEFINITION.match(text, root))
             break

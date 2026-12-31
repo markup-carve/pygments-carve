@@ -15,8 +15,14 @@ class CommentFenceScan2(old._CommentFenceScan):
     """End only on a full closer line of at least the opener's width."""
 
     def end(self, text, opened):
-        return old._comment_end(text, opened.start(2), opened.start(5), opened.end(),
-                                len(opened.group(5)), self.scan.own_line)
+        if opened.end() == len(text):
+            return opened.end()
+        old._line_states(text)
+        content, end = old._indexes(text)['comment-ends'].get(opened.start(2), (None, None))
+        if content == opened.start(5):
+            return end
+        # A line of its own is a closer whose opener stands in a heading or behind text.
+        return opened.end(6) if self.scan.own_line else None
 
 
 class CommentFence2(old._CommentFence):
@@ -189,8 +195,9 @@ rules['caption'].insert(1, (r'\n[ \t]*\^[ \t]', Generic.Subheading.Caption))
 
 
 # A heading or caption label continues on each line directly below it that is
-# indented past its marker (C2-B-047). `\2` is the marker's own indent.
-CONTINUED = r'([^\n]*(?:\n\2[ \t]+[^ \t\n][^\n]*)+)'
+# indented past its marker (C2-B-047), but not on a comment fence. `\2` is the
+# marker's own indent.
+CONTINUED = r'([^\n]*(?:\n\2[ \t]+(?!%%%)[^ \t\n][^\n]*)+)'
 rules['headinglines'] = [(r'\n', Text)] + rules['heading'][1:]
 block.insert(next(n for n, rule in enumerate(block) if rule[1:] == heading[1:]), (
     r'^((?:\A﻿)?)([ \t]*)(#{1,6}|={1,6})( )(?=[^ \t\n])' + CONTINUED,

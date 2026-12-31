@@ -305,3 +305,77 @@ def test_where_a_description_list_ends(source, number, expected):
 ])
 def test_columns_tabs_and_closers(source, number, expected):
     assert line_kinds(source, number) == expected
+
+
+@pytest.mark.parametrize('source, number, expected', [
+    # A quote in a description is measured from where its mark stands.
+    (':: t\n: a\n\n  > q\n\n: ```\n  x\n  ```\n', 6, '  c'),
+    (':: t\n: a\n\n  > > q\n\n: ```\n  x\n', 6, '  c'),
+    ('> :: t\n> : a\n>\n>   > q\n>\n> : ```\n>   x\n', 6, 'p   c'),
+    ('- :: t\n  : a\n\n    > q\n\n  : ```\n    x\n', 6, '    c'),
+    # At or left of the terms it ends their list.
+    (':: t\n: a\n\n> q\n\n: ```\n  x\n', 6, '  t'),
+    ('- :: t\n  : a\n\n  > q\n\n  : ```\n    x\n', 6, '    t'),
+    ('  :: t\n  : a\n\n> :: u\n> : b\n\n  : ```\n    x\n', 7, '    t'),
+])
+def test_a_quote_around_a_description_list(source, number, expected):
+    assert line_kinds(source, number) == expected
+
+
+@pytest.mark.parametrize('source, number, expected', [
+    # The body stays past the marker, not at the content of the opener.
+    ('- %%%\n # H\n  %%%\n- a\n+\nb\n', 1, ' p p'),
+    ('- %%%\n # H\n  %%%\n- a\n+\nb\n', 4, 'p'),
+    ('- [ ] %%%\n # H\n  %%%\n- a\n+\nb\n', 4, 'p'),
+    ('12. %%%\n # H\n  %%%\n12. a\n+\nb\n', 4, 'p'),
+    ('[^n]: %%%\n # H\n  %%%\n  b\n', 3, '  t'),
+    (':: t\n: %%%\n # H\n  %%%\n  b\n', 4, '  t'),
+    ('> - %%%\n>  # H\n>   %%%\n> - ```\n>   x\n', 4, 'p   c'),
+    ('- > - %%%\n  >  # H\n  >   %%%\n  > - ```\n  >   x\n', 4, '  p   c'),
+    ('- a\n\n  %%%\n # H\n  %%%\n  b\n', 5, '  t'),
+    ('- - %%%\n   # H\n    %%%\n    b\n', 3, '    t'),
+    # A line at the marker ends it.
+    ('- %%%\n# H\n', 1, 'p h'),
+    ('- - %%%\n  # H\n', 1, '  p h'),
+    # An attached line leaves the item open, and the comment is in the item.
+    ('- x\n+\na\n  %%%\nq\n', 4, 't'),
+    # A closer with quote marks needs them in the item (C2-B-109).
+    ('- > - > %%%\n  > %%%\n  b\n', 2, '  t'),
+    ('- > %%%\n> %%%\n> - ```\n>   x\n', 3, 'p   p'),
+    # A marker that is text holds no comment.
+    (' : # H\n\n  %%%\nx\n', 3, 'p'),
+    ('  1. \n  %%%\nx\n', 2, 'p'),
+    ('- : %%%\n- # H\n', 1, 'p p h'),
+    # Below an open stanza it is in no item.
+    ('- ::: |\n  a\n  %%%\nb\n', 3, 'p'),
+    ('- ::: |\n  a\n\n  %%%\nb\n', 4, 't'),
+    # No comment fence goes on with a heading.
+    ('# H\n %%%\nx\n %%%\n- b\n', 2, 'p'),
+])
+def test_what_a_comment_fence_holds(source, number, expected):
+    assert line_kinds(source, number) == expected
+
+
+@pytest.mark.parametrize('label', ['a > b', '> a', 'a > b > c'])
+def test_a_quote_mark_in_a_note_label_is_no_quote(label):
+    source = f'[^{label}]: %%%\n  # H\n  %%%\n  visible\n'
+    assert line_kinds(source, 1) == '  p p'
+    assert line_kinds(source, 3) == '  ttttttt'
+
+
+@pytest.mark.parametrize('source, number, expected', [
+    # A further quote mark needs the item that holds its quote, or it is text.
+    ('> - > a\n> > b\n', 1, 'p t t'),
+    ('> - > a\n>   > b\n', 1, 'p   p t'),
+    ('- > - > a\n  > > b\n', 1, '  p t t'),
+    # An item goes on below an attached paragraph at any indent.
+    ('- +\n> a\n - b\n', 2, ' p t'),
+    ('- x\n+\na\n  - b\n', 3, '  p t'),
+    # The item in a quote does not, on a line outside of the quote.
+    ('> - +\nb\n- c\n', 2, 't t'),
+    # A task box alone is text of its item, and so is a lone colon.
+    ('- [ ] \n- b\n', 1, 'p t'),
+    ('- : \n- b\n', 1, 'p t'),
+])
+def test_which_container_a_marker_is_read_in(source, number, expected):
+    assert line_kinds(source, number) == expected
