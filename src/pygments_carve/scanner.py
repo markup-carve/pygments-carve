@@ -1689,7 +1689,9 @@ class _MarkerFenceMatcher:
         self.ended = re.compile(scan.pattern + scan.ended, flags)
 
     def match(self, text, pos=0):
-        if text[pos - 1] != '\n' if pos else '```' not in text:
+        # Each marker of a line lexes the rest of it again. That is one line, in
+        # which no fence has a body.
+        if text[pos - 1] != '\n' if pos else '\n' not in text or '```' not in text:
             return None
         _line_states(text)
         found = _indexes(text)['marker-fences'].get(pos or int(text.startswith('\ufeff')))

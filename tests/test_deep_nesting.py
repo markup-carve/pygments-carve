@@ -27,3 +27,11 @@ def test_a_line_of_alternating_markers_stays_cheap():
     started = time.process_time()
     list(CarveLexer().get_tokens('- > ' * 2000 + 'x\n'))
     assert time.process_time() - started < 5
+
+
+@pytest.mark.parametrize('text', ['x ```x```\n', 'x ```x```', '```x```\n'])
+def test_a_deeply_nested_code_span_stays_cheap(text):
+    """No level reads the block structure of the rest of its line."""
+    started = time.process_time()
+    list(CarveLexer().get_tokens('- > ' * 1600 + text))
+    assert time.process_time() - started < 5
