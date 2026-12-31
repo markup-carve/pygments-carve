@@ -35,3 +35,10 @@ def test_a_deeply_nested_code_span_stays_cheap(text):
     started = time.process_time()
     list(CarveLexer().get_tokens('- > ' * 1600 + text))
     assert time.process_time() - started < 5
+
+
+def test_a_deeply_quoted_line_block_stays_cheap():
+    """The quote marks of each line are read once."""
+    started = time.process_time()
+    list(CarveLexer().get_tokens('> ' * 800 + '::: |\n' + ('> ' * 800 + 'y\n') * 50))
+    assert time.process_time() - started < 4

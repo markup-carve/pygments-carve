@@ -1021,14 +1021,22 @@ class _LineBlock:
         #: The least column of the first quote mark, and the least indent of each further one.
         self.least = ()
 
-    def _left_item(self, text, at, stop, depth):
+    def _left_item(self, text, at, depth):
         """Whether a quote mark of the line is outside of the item that holds that quote."""
-        return any(_quoted_indent(text, at, stop, n) < least for n, least in enumerate(self.least[:depth]))
+        column = edge = 0
+        for least in self.least[:depth]:
+            while text[at] in ' \t':
+                column += 4 - column % 4 if text[at] == '\t' else 1
+                at += 1
+            if column - edge < least:
+                return True
+            at, column, edge = at + 1, column + 1, column + 2
+        return False
 
     def excludes(self, text, at, stop, depth):
         """Whether the line stands outside of the container."""
         return (depth < self.depth or _quoted_indent(text, at, stop, self.depth) < self.column
-                or self._left_item(text, at, stop, depth))
+                or self._left_item(text, at, depth))
 
     def holds(self, text, at, body, stop, depth, divs):
         """Whether the line is one of text in the block: all but a blank line, the
@@ -1040,7 +1048,7 @@ class _LineBlock:
         return content < stop and (colons is None or _closed_div(colons, divs) is None)
 
     def ends_stanza(self, text, at, body, stop, depth):
-        return (depth > self.depth or self._left_item(text, at, stop, depth)
+        return (depth > self.depth or self._left_item(text, at, depth)
                 or self._ends.match(text, body, stop) is not None)
 
     def open(self, depth, column, divs, least):
